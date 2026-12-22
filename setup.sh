@@ -10,7 +10,7 @@
 # setelah hardening terpasang):
 #   publik    (default) port SSH pilihanmu terbuka ke internet: UFW limit + fail2ban.
 #   tailscale SSH hanya lewat tailnet (tag default tag:server), nol port masuk
-#             dari internet, tanpa fail2ban. Port default 22 (tanpa pindah port).
+#             dari internet, tanpa fail2ban. Port SSH selalu 22 (tanpa pindah port).
 #
 # Mode publik: nama user dan port SSH wajib diketik (tanpa default). Default
 # lainnya (cukup Enter): swap 4G, whitelist = IP yang sedang kamu pakai
@@ -545,7 +545,7 @@ fi
 DEF_SWAP=4G DEF_ZONA=Asia/Jakarta DEF_WL=${KLIEN:--} DEF_TAGS=${TAGS_LAMA:-tag:server}
 if [ "$MODE" = tailscale ]; then
     info "Nama user wajib diketik. Nilai default lainnya (cukup tekan Enter):"
-    info "  port SSH    22 (tanpa pindah port; hanya bisa dicapai lewat tailnet)"
+    info "  port SSH    22 (tetap, tidak ditanya; hanya bisa dicapai lewat tailnet)"
     info "  tag         $DEF_TAGS"
 else
     info "Nama user dan port SSH wajib diketik. Nilai default lainnya (cukup tekan Enter):"
@@ -606,12 +606,9 @@ if [ -n "$LAIN" ]; then
 fi
 
 if [ "$MODE" = tailscale ]; then
-    # Default: port dari run sebelumnya, kalau tidak ada 22. Port lain tetap
-    # boleh; pindahnya lewat transisi dua tahap yang sama dengan mode publik.
-    DEF_PORT=$(sed -nE 's/^Port[[:space:]]+([0-9]+).*/\1/p' "$SSHD_CONF" 2>/dev/null | tail -1 || true)
-    tanya PORT "Port SSH (22 = tanpa pindah port; atau 1024-65535)" "${DEF_PORT:-22}"
-    [[ $PORT =~ ^[0-9]+$ ]] && { [ "$PORT" = 22 ] || { [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ]; }; } \
-        || gagal "Port tidak valid: $PORT"
+    # Selalu port 22: SSH tidak terlihat dari internet, jadi port lain tidak
+    # menambah keamanan, dan tanpa pindah port tidak ada transisi dua tahap.
+    PORT=22
     tanya TAGS "Tag Tailscale untuk VPS ini (beberapa: pisahkan dengan koma)" "$DEF_TAGS"
     TAGS=${TAGS// /}
     [[ $TAGS =~ ^tag:[A-Za-z][A-Za-z0-9-]*(,tag:[A-Za-z][A-Za-z0-9-]*)*$ ]] \
@@ -626,6 +623,9 @@ fi
 # langsung berhenti listen. Tolak di sini, sebelum ada yang diubah.
 if [ -f "$SSHD_CONF" ]; then
     lama_port=$(sed -nE 's/^Port[[:space:]]+([0-9]+).*/\1/p' "$SSHD_CONF" | grep -vxE "22|$PORT" | paste -sd' ' || true)
+    if [ -n "$lama_port" ] && [ "$MODE" = tailscale ]; then
+        gagal "Mode tailscale hanya memakai port 22, tapi SSH VPS ini memakai port $lama_port (setup versi lama). Mengganti port lewat script ini tidak didukung (bisa mengunci)."
+    fi
     [ -z "$lama_port" ] || gagal "SSH sudah memakai port $lama_port dari run sebelumnya. Mengganti port lewat script ini belum didukung (bisa mengunci). Jalankan ulang dengan port $lama_port."
 fi
 # Port yang sudah dipakai SSH sendiri (run ulang) bukan bentrok. Dicek dari

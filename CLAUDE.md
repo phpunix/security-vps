@@ -41,7 +41,8 @@ sebagai root) dan audit `cek-keamanan.sh` (hanya membaca). Lihat `README.md`.
     setelah login lewat tailnet terbukti dari log dengan IP asal tailnet
     (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`); uji itu hanya dilewati kalau
     konfigurasi akhir sama persis dan port publik sudah tertutup (`TS_AKHIR`),
-  - port 22 = tanpa pindah port; port custom tetap lewat transisi dua tahap,
+  - port SSH selalu 22 (tidak ditanya, tanpa pindah port; opsi port custom
+    dihapus karena tidak menambah keamanan dan tidak pernah teruji),
   - tanpa Tailscale SSH (`--ssh=false`), tanpa `ListenAddress 100.x`, tanpa
     menyimpan auth key, `--accept-dns=false`,
   - `tailscaled` aktif saat boot dan key expiry mati diperiksa sebelum port

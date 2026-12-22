@@ -59,8 +59,7 @@ di `127.0.0.1` juga teruji tanpa aturan UFW tambahan (lihat
 juga teruji dari awal di Vultr Debian 13 (Tailscale 1.106, 0 AWAS; catatan
 image Vultr di [bagian 3](#3-alur-script)), dan di UpCloud Ubuntu 26.04
 (Tailscale 1.106, 0 AWAS) dengan Device Approval aktif: `tailscale up` menunggu
-sampai VPS di-Approve di admin console, lalu script lanjut sendiri. Belum
-diuji: mode tailscale dengan port custom. Mode publik
+sampai VPS di-Approve di admin console, lalu script lanjut sendiri. Mode publik
 tidak berubah (dry-run dan audit identik dengan versi sebelumnya, kecuali
 pertanyaan mode dan file `/etc/security-vps/mode`).
 
@@ -341,7 +340,7 @@ Khusus VPS baru; VPS yang sudah di-setup mode publik tetap mode publik.
 
 | Langkah | Mode tailscale |
 |---|---|
-| 0 | Tanya tag (default `tag:server`, beberapa dipisah koma). Port SSH default **22** (tanpa pindah port; port 1024-65535 tetap boleh, lewat transisi dua tahap). Whitelist IP tidak ditanya |
+| 0 | Tanya tag (default `tag:server`, beberapa dipisah koma). Port SSH selalu **22** (tidak ditanya, tanpa pindah port: SSH tidak terlihat dari internet, jadi port lain tidak menambah keamanan). Whitelist IP tidak ditanya |
 | 4b | Pasang Tailscale dari repo apt resminya (`pkgs.tailscale.com`, tanpa `curl \| sh`), `tailscale up --advertise-tags=TAG --accept-dns=false --ssh=false`: buka URL login yang tampil di browser (Device Approval aktif: Approve VPS di admin console, Machines; script menunggu). Auth key tidak dipakai/disimpan. Diperiksa: Running, tag sesuai, `tailscaled` aktif saat boot, key expiry mati (node ber-tag biasanya otomatis), Tailscale SSH mati, shields-up mati |
 | 5 | UFW: 22/tcp publik **sementara** (sesi setup masih lewat internet) + `allow in on tailscale0` untuk port SSH |
 | 7 | Uji login lewat tailnet: `ssh USER@NAMA-MAGICDNS-VPS`. Script memeriksa log bahwa login datang dari IP tailnet (`100.64.0.0/10` / `fd7a:115c:a1e0::/48`) |
@@ -436,5 +435,5 @@ tidak bisa dicapai. Lewat web console provider sebagai root:
 | Masalah | Penyelesaian |
 |---|---|
 | `tailscaled` mati / node logout | `systemctl restart tailscaled`, `tailscale status`; kalau perlu login ulang: `tailscale up --advertise-tags=tag:server --accept-dns=false --ssh=false` |
-| Butuh SSH publik sementara | `ufw limit PORT/tcp` (izinkan juga di firewall panel), perbaiki tailnet, lalu `ufw delete limit PORT/tcp` |
+| Butuh SSH publik sementara | `ufw limit 22/tcp` (izinkan juga di firewall panel), perbaiki tailnet, lalu `ufw delete limit 22/tcp` |
 | Ganti tag | `tailscale up --force-reauth --advertise-tags=TAG --accept-dns=false --ssh=false`, lalu ubah `TAGS=` di `/etc/security-vps/mode` |
