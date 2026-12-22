@@ -242,6 +242,13 @@ deteksi_sesi() {
                  | sed -nE "s/^Accepted \S+ for $SESI_USER from ([0-9a-fA-F.:]+) port ([0-9]+) .*/\1 \2/p")
     fi
     KLIEN=${cip:-}; SESI_CPORT=${cport:-}; IP=${sip:-IP-VPS}
+    # Sesi lewat tailnet (run ulang mode tailscale lewat sudo): alamat sesi adalah
+    # IP Tailscale VPS, bukan IP publiknya. Untuk instruksi yang menyebut IP
+    # publik, pakai alamat sumber rute default (dibaca lokal, tanpa layanan luar).
+    if [ -n "${sip:-}" ] && ip_tailnet "$sip"; then
+        IP=$(ip -o route get 1.1.1.1 2>/dev/null | sed -nE 's/.* src ([0-9.]+).*/\1/p')
+        IP=${IP:-IP-VPS}
+    fi
 }
 # terbukti_sudo USER SEJAK: USER menjalankan "sudo true" sejak SEJAK (tercatat
 # di journal; "sudo -v" tidak meninggalkan baris COMMAND yang bisa dicocokkan).
