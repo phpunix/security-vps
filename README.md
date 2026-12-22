@@ -381,68 +381,50 @@ info (daftar service dan endpoint-nya), tidak pernah AWAS.
 
 ### Akses aplikasi (opsional, di luar hardening)
 
-Script tidak memasang apa pun untuk ini. Catatan berikut untuk membuka aplikasi
-web hanya ke tailnet tanpa membuka port tambahan (teruji, lihat akhir bagian):
+Script tidak memasang apa pun untuk ini. Untuk membuka aplikasi web hanya ke
+tailnet tanpa membuka port tambahan, pakai Tailscale Services (urutan sama
+dengan panduan resmi Tailscale; teruji, lihat akhir bagian):
 
 1. Aplikasi listen di `127.0.0.1` saja (tidak terlihat dari internet maupun
    langsung dari tailnet).
-2. **Definisikan Service dulu di admin console** (Services, Advertise, Define a
-   Service): nama `NAMA`, endpoint `tcp:443`. Tanpa langkah ini perintah di
-   bawah tetap "berhasil" di host, tetapi host tidak muncul di console.
-3. Policy (sebelum langkah 4):
-   - Auto approve (opsional; tanpa ini host tampil "Needs approval" di tab
-     Hosts halaman Service dan perlu diklik **Approve**):
-
-     ```json
-     "autoApprovers": { "services": { "svc:NAMA": ["tag:server"] } }
-     ```
-
-   - Akses: grant `group:admin` ke `"dst": ["*"]` sudah mencakup Service
-     (teruji). Kalau grant Anda hanya ke `tag:server` (seperti contoh di atas),
-     tambahkan (belum teruji tanpanya):
-
-     ```json
-     { "src": ["group:admin"], "dst": ["svc:NAMA"], "ip": ["443"] }
-     ```
-
-4. Di VPS (host sudah ber-tag dari langkah 4b):
+2. Admin console, Services, **Define a Service**: nama `NAMA`, endpoint
+   `tcp:443`. Lakukan sebelum langkah 3; kalau terbalik, host tidak muncul di
+   console sampai `tailscaled` di VPS di-restart.
+3. Di VPS (host sudah ber-tag dari langkah 4b):
 
    ```bash
    sudo tailscale serve --service=svc:NAMA --https=443 127.0.0.1:PORT
    ```
 
-   Pesan "approval from an admin is required" tetap muncul walau ada auto
-   approver; abaikan. Dalam 1-2 menit host tampil di tab Hosts halaman
-   Service: online (dengan auto approver) atau "Needs approval" (klik
-   **Approve**). Kalau host tidak muncul sama sekali (biasanya karena `serve`
-   dijalankan sebelum Service didefinisikan), restart
-   `tailscaled` di VPS (`sudo systemctl restart tailscaled`; sesi SSH lewat
-   tailnet putus beberapa detik, login lagi). Jangan `tailscale down`: SSH
-   hanya lewat tailnet.
+   Pesan "approval from an admin is required" memang selalu muncul.
+4. Admin console, halaman Service `NAMA`, tab Hosts: dalam 1-2 menit host
+   tampil "Needs approval"; klik **Approve**.
 5. Dari PC: `curl https://NAMA.NAMA-TAILNET.ts.net/`. Timeout di menit-menit
-   pertama itu wajar: tunggu beberapa menit (teruji: kurang dari 5 menit tanpa
-   restart). Restart `tailscaled` di PC hanya kalau tetap gagal (klien Linux di
-   bawah 1.94 perlu `sudo tailscale set --accept-routes`).
+   pertama itu wajar; tunggu beberapa menit (teruji: sekitar 3 menit, tanpa
+   restart).
 
 UFW tidak perlu diubah: Service punya IP tailnet sendiri, dan lalu lintas
 tailnet tidak disaring UFW (lihat hasil `nmap` di atas). Jangan menambah aturan
 `tailscale0` selain port SSH; `cek-keamanan.sh` menandainya AWAS.
 
 Teruji (UpCloud Ubuntu 24.04 dan Vultr Debian 13, Tailscale 1.106,
-`http.server` di `127.0.0.1:8080`): `curl` lewat nama Service berhasil tanpa aturan UFW
-tambahan. `nmap` ke nama Service: 443 *open*, 8080 *filtered*; ke nama mesin:
-443 dan 8080 *closed* (serve hanya melayani IP Service, aplikasi tidak terlihat
-di IP mesin). `cek-keamanan.sh` tetap 0 AWAS dan menampilkan endpoint Service
-sebagai info. Dengan urutan di atas (Debian 13) host online tanpa restart dan
-PC bisa `curl` sekitar 4 menit setelah `serve`, juga tanpa restart. Tanpa auto
-approver host tampil "Needs approval" dengan tombol Approve; setelah di-Approve
-PC bisa `curl` sekitar 3 menit setelah `serve`, tanpa restart. Di uji
-pertama (Ubuntu 24.04) `serve` dijalankan sebelum Service didefinisikan: host
-baru muncul setelah `tailscaled` di-restart.
+`http.server` di `127.0.0.1:8080`): `curl` lewat nama Service berhasil tanpa
+aturan UFW tambahan. `nmap` ke nama Service:
+443 *open*, 8080 *filtered*; ke nama mesin: 443 dan 8080 *closed* (serve hanya
+melayani IP Service, aplikasi tidak terlihat di IP mesin). `cek-keamanan.sh`
+tetap 0 AWAS dan menampilkan endpoint Service sebagai info.
+
+Keterangan policy saat uji (pemakaian pribadi pemilik): `group:admin` hanya
+perangkat fisik admin (PC, HP, router), dengan grant ke `"dst": ["*"]`. VPS
+ber-tag `tag:server` bukan milik admin dan tidak punya grant sebagai `src`,
+jadi VPS tidak bisa memulai koneksi ke perangkat admin; IP Service juga hanya
+menerima koneksi masuk. Dengan grant hanya ke `"dst": ["tag:server"]` (contoh
+di bagian ini), akses ke Service belum diuji: Service punya IP sendiri,
+terpisah dari IP VPS.
 
 Membersihkan Service: `sudo tailscale serve drain svc:NAMA`, lalu `sudo
-tailscale serve clear svc:NAMA`; hapus Service dan auto approver-nya di admin
-console kalau tidak dipakai lagi.
+tailscale serve clear svc:NAMA`; hapus Service di admin console kalau tidak
+dipakai lagi.
 
 **Kalau tailnet bermasalah** (tailscaled mati, akun Tailscale bermasalah), SSH
 tidak bisa dicapai. Lewat web console provider sebagai root:
