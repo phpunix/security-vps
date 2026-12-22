@@ -131,8 +131,9 @@ bash /root/security-vps/setup.sh            # di sesi root VPS
 ## 3. Alur script
 
 Nama user dan port SSH wajib diketik (tanpa default, Enter kosong ditanya
-ulang). Pertanyaan lain punya default; cukup tekan Enter untuk memakainya (di
-log ditandai `(default)`). Perbedaan mode `tailscale`: lihat
+ulang). Pertanyaan lain punya default; cukup tekan Enter untuk memakainya.
+Nilai yang dipakai langsung tampil di baris pertanyaan (dan di log) dengan
+tanda `(default)`. Perbedaan mode `tailscale`: lihat
 [bagian 7](#7-mode-tailscale).
 
 | Pertanyaan | Default |
