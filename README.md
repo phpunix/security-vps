@@ -278,6 +278,19 @@ Lalu:
   ditolak bisa membuat IP-mu sendiri ke-ban.
 - Aplikasi web sebaiknya listen di `127.0.0.1` dan diakses lewat tunnel SSH
   (`ssh -L 8080:127.0.0.1:8080 nama-vps-bebas`), supaya tidak perlu membuka port lain.
+- **Docker melewati UFW** (kedua mode): port yang dibuka dengan `-p` diatur
+  Docker lewat aturan firewall-nya sendiri, jadi bisa terbuka ke internet walau
+  UFW menolak semua koneksi masuk. Selalu tulis `127.0.0.1` di depannya:
+
+  ```bash
+  docker run -p 127.0.0.1:8080:80 ...   # aman: hanya dari VPS itu sendiri
+  docker run -p 8080:80 ...             # JANGAN: terbuka ke internet
+  ```
+
+  Di `docker-compose.yml`: `"127.0.0.1:8080:80"`, bukan `"8080:80"`. Setelah
+  memasang aplikasi, jalankan `cek-keamanan.sh` lagi: port seperti itu umumnya
+  muncul sebagai AWAS di "Port yang terbuka ke luar". Firewall panel provider
+  yang menutup port lain juga menahannya.
 
 ## 5. Pemeriksaan rutin dan update
 
