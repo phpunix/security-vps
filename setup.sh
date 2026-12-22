@@ -52,9 +52,28 @@ if [ $DRY = 1 ]; then LOG=${TMPDIR:-/tmp}/security-vps-dry-run-$(date +%Y%m%d-%H
 else LOG=$LOG_DIR/setup-$(date +%Y%m%d-%H%M%S).log; fi
 GAGAL_DESC=""
 
-H_=$'\033[1m' HIJ=$'\033[32m' MER=$'\033[31m' KUN=$'\033[33m' RED=$'\033[2m' N_=$'\033[0m'
+# Warna hanya kalau output ke terminal (log dan output yang di-pipe tetap teks polos).
+if [ -t 1 ]; then
+    H_=$'\033[1m' HIJ=$'\033[32m' MER=$'\033[31m' KUN=$'\033[33m' RED=$'\033[2m' BIR=$'\033[36m' BAL=$'\033[7m' N_=$'\033[0m'
+else
+    H_="" HIJ="" MER="" KUN="" RED="" BIR="" BAL="" N_=""
+fi
+# Lebar garis judul: lebar terminal, maksimal 78 kolom.
+LEBAR=$(tput cols 2>/dev/null || echo 78); [[ $LEBAR =~ ^[0-9]+$ ]] && [ "$LEBAR" -le 78 ] || LEBAR=78
 catat()  { printf '%s\n' "$*" >>"$LOG"; }
-langkah(){ printf '\n%s== %s%s\n' "$H_" "$*" "$N_"; catat "" "== $*"; }
+# garis N: N karakter "─" (substitusi bash, aman untuk karakter multibyte).
+garis()  { local g; printf -v g '%*s' "$1" ''; printf '%s' "${g// /─}"; }
+langkah(){
+    local t=" $* " n
+    n=$((LEBAR - ${#t} - 2)); [ "$n" -ge 3 ] || n=3
+    printf '\n%s%s──%s%s%s\n' "$H_" "$BIR" "$t" "$(garis "$n")" "$N_"; catat "" "== $*"
+}
+# subjudul "teks": judul kecil di dalam langkah (mis. Ringkasan).
+subjudul(){ printf '  %s%s%s\n' "$H_" "$*" "$N_"; catat "  $*"; }
+# baris_kv "kunci" "nilai": baris tabel ringkasan.
+baris_kv(){ printf '    %s%-12s%s %s\n' "$RED" "$1" "$N_" "$2"; catat "    $1: $2"; }
+# Penanda pertanyaan (4 kolom, sejajar dengan baris info).
+TANYA="  ${BIR}?${N_} "
 info()   { printf '    %s\n' "$*"; catat "    $*"; }
 ok()     { printf '  %s[✓]%s %s\n' "$HIJ" "$N_" "$*"; catat "  [OK] $*"; }
 awas()   { printf '  %s[!]%s %s\n' "$KUN" "$N_" "$*"; catat "  [AWAS] $*"; }
@@ -83,7 +102,7 @@ run() {
         if "$@"; then rc=0; else rc=$?; fi
     else
         out=$(mktemp)
-        if "$@" 2>&1 | tee -a "$LOG" "$out" | sed -u 's/^/      │ /'; then rc=0; else rc=${PIPESTATUS[0]}; fi
+        if "$@" 2>&1 | tee -a "$LOG" "$out" | sed -u "s/^/      ${RED}│${N_} /"; then rc=0; else rc=${PIPESTATUS[0]}; fi
     fi
     lama=$((SECONDS - mulai))
     if [ $rc = 0 ]; then
@@ -157,7 +176,7 @@ tulis() {
     if [ $DRY = 1 ]; then
         catat "  \$ tulis $2"
         printf '  %s[-] DRY-RUN %s%s %s(%s)%s\n' "$RED" "$N_" "$1" "$RED" "$2" "$N_"
-        sed 's/^/      │ /' <<<"$isi"; return 0
+        sed "s/^/      ${RED}│ /; s/\$/${N_}/" <<<"$isi"; return 0
     fi
     CMD_LABEL="tulis $2" run "$1" bash -c 'printf "%s\n" "$1" >"$2" && chmod "$3" "$2"' _ "$isi" "$2" "$3"
 }
@@ -165,7 +184,7 @@ tulis() {
 tanya_wajib(){
     local j
     while :; do
-        read -r -p "    $2: " j; catat "    $2 -> $j"
+        read -r -p "$TANYA$2: " j; catat "    $2 -> $j"
         [ -n "$j" ] && break
         awas "Wajib diketik (tidak ada default)."
     done
@@ -173,13 +192,13 @@ tanya_wajib(){
 }
 # tanya VAR "pertanyaan" default  (Enter = default; di log ditandai "(default)")
 tanya()  {
-    local j d=""; read -r -p "    $2 [$3]: " j; printf -v "$1" '%s' "${j:-$3}"
+    local j d=""; read -r -p "$TANYA$2 [$3]: " j; printf -v "$1" '%s' "${j:-$3}"
     [ -n "$j" ] || d=" (default)"; catat "    $2 -> ${!1}$d"
 }
 # yakin "pertanyaan" y|n  -> sukses kalau jawabannya ya
 yakin()  {
     local j p=y/N; [ "$2" = y ] && p=Y/n
-    read -r -p "    $1 [$p]: " j; catat "    $1 -> ${j:-$2}"; [[ ${j:-$2} =~ ^[yY] ]]
+    read -r -p "$TANYA$1 [$p]: " j; catat "    $1 -> ${j:-$2}"; [[ ${j:-$2} =~ ^[yY] ]]
 }
 # Untuk titik rawan terkunci: harus mengetik "ya" atau "tidak" (huruf besar/kecil
 # bebas). Enter kosong atau jawaban lain ("yes", salah ketik) ditanya ulang,
@@ -187,7 +206,7 @@ yakin()  {
 ketik_ya(){
     local j
     while :; do
-        read -r -p "    $1 Ketik YA atau TIDAK: " j; catat "    $1 -> $j"
+        read -r -p "$TANYA$1 Ketik YA atau TIDAK: " j; catat "    $1 -> $j"
         case "${j,,}" in
             ya) return 0;;
             tidak) return 1;;
@@ -357,7 +376,7 @@ pilih_kunci() {
         done <<<"$daftar"
     } >&2
     while :; do
-        read -r -p "    Nomor key yang disalin (mis. 1 atau 1 3; 'semua'): " j; catat "    pilih key -> $j"
+        read -r -p "${TANYA}Nomor key yang disalin (mis. 1 atau 1 3; 'semua'): " j; catat "    pilih key -> $j"
         if [ "${j,,}" = semua ]; then pilih=$(seq "$n"); break; fi
         pilih=$(tr -s ' ,' '\n' <<<"$j" | grep -E '^[0-9]+$' | sort -un || true)
         if [ -n "$pilih" ] && [ "$(tr ' ,' '\n\n' <<<"$j" | grep -c .)" = "$(grep -c . <<<"$pilih")" ] \
@@ -434,6 +453,8 @@ terapkan_ssh() {
 [ $DRY = 1 ] || install -d -m 700 "$LOG_DIR"
 : >"$LOG"; chmod 600 "$LOG"
 catat "security-vps setup.sh $(date '+%F %T')"
+printf '\n%s%s  security-vps  %s %spengamanan awal VPS baru (Ubuntu/Debian)%s\n' "$H_" "$BAL" "$N_" "$H_" "$N_"
+printf '  %sSetiap aksi: [>] mulai, output perintah, lalu [✓] BERHASIL / [✗] GAGAL. Pertanyaan ditandai ?%s\n' "$RED" "$N_"
 langkah "0. Pemeriksaan awal"
 if [ $DRY = 1 ]; then
     awas "MODE --dry-run: tidak ada yang diubah, perintah hanya ditampilkan"
@@ -707,12 +728,22 @@ fi
 
 echo
 SWAP_KET=$SWAP; [ $SWAP_ADA = 0 ] || SWAP_KET="sudah ada"
+subjudul "Ringkasan"
 if [ "$MODE" = tailscale ]; then
-    info "Ringkasan: mode tailscale (tag $TAGS), user $USERNAME, SSH port $PORT (hanya lewat tailnet), swap $SWAP_KET, IP $IP, zona waktu ${ZONA:-tidak diubah}"
+    baris_kv "Mode" "tailscale (tag $TAGS)"
+    baris_kv "User" "$USERNAME"
+    baris_kv "Port SSH" "$PORT (hanya lewat tailnet)"
 else
-    info "Ringkasan: user $USERNAME, SSH port $PORT, swap $SWAP_KET, IP $IP, whitelist ${WL:-tidak ada}, zona waktu ${ZONA:-tidak diubah}"
+    baris_kv "Mode" "publik"
+    baris_kv "User" "$USERNAME"
+    baris_kv "Port SSH" "$PORT"
 fi
-info "Sebelum lanjut, pastikan:"
+baris_kv "Swap" "$SWAP_KET"
+baris_kv "IP VPS" "$IP"
+[ "$MODE" = tailscale ] || baris_kv "Whitelist" "${WL:-tidak ada}"
+baris_kv "Zona waktu" "${ZONA:-tidak diubah}"
+echo
+subjudul "Sebelum lanjut, pastikan:"
 info " - $SESI_INI TETAP TERBUKA sampai script selesai"
 if [ "$MODE" = tailscale ]; then
     # Policy tailnet milik pemilik: script hanya menampilkan contoh, tidak mengubahnya.
@@ -1541,7 +1572,8 @@ echo
 KEY_PC='~/.ssh/id_ed25519'
 # Mode tailscale: alamatnya nama MagicDNS (atau IP Tailscale), bukan IP publik.
 HOST_LOGIN=$IP; [ "$MODE" = publik ] || HOST_LOGIN=$TS_NAMA
-ok "Selesai. Mulai sekarang login: ssh ${P_OPT}-i $KEY_PC -o IdentitiesOnly=yes $USERNAME@$HOST_LOGIN"
+langkah "Selesai"
+ok "Setup selesai. Mulai sekarang login: ssh ${P_OPT}-i $KEY_PC -o IdentitiesOnly=yes $USERNAME@$HOST_LOGIN"
 info "Log lengkap: $LOG"
 info "${SESI_INI^} boleh ditutup. Contoh ~/.ssh/config di PC (nama Host bebas, lalu cukup: ssh nama-vps-bebas):"
 info "    Host nama-vps-bebas"

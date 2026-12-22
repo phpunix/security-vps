@@ -34,7 +34,14 @@ awas() { printf '  \033[33mAWAS\033[0m  %s\n' "$*"; N_AWAS=$((N_AWAS+1)); DAFTAR
 # AWAS yang selesai dengan reboot; kalau hanya ini, kode keluar 3.
 awas_reboot() { awas "$@"; N_REBOOT=$((N_REBOOT+1)); }
 info() { printf '        %s\n' "$*"; }
-judul(){ printf '\n== %s\n' "$*"; }
+# Judul bagian bergaris, sama dengan gaya setup.sh (lebar terminal, maks 78).
+LEBAR=$(tput cols 2>/dev/null || echo 78); [[ $LEBAR =~ ^[0-9]+$ ]] && [ "$LEBAR" -le 78 ] || LEBAR=78
+judul(){
+    local t=" $* " g n
+    n=$((LEBAR - ${#t} - 2)); [ "$n" -ge 3 ] || n=3
+    printf -v g '%*s' "$n" ''
+    printf '\n\033[1;36m──%s%s\033[0m\n' "$t" "${g// /─}"
+}
 
 if sudo -n true 2>/dev/null; then ROOT=1; S="sudo -n"; else ROOT=0; S=""; fi
 [ $ROOT = 1 ] || echo "(sudo -n tidak tersedia: bagian bertanda [root] dilewati. Jalankan sudo -v dulu.)"
