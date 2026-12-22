@@ -375,9 +375,11 @@ ssh USER@IP-VPS                           # dari luar tailnet: harus timeout
 `cek-keamanan.sh` di mode ini memeriksa: tidak ada aturan UFW publik, di
 `tailscale0` hanya port SSH, socket `tailscaled` dikenali (bukan AWAS), node
 Running dengan tag yang benar, key expiry dan Tailscale SSH mati, paket
-`tailscale` ikut update otomatis. Login dari IP publik ditampilkan sebagai info
-(wajar selama setup). Konfigurasi Tailscale Serve/Services ditampilkan sebagai
-info (daftar service dan endpoint-nya), tidak pernah AWAS.
+`tailscale` ikut update otomatis, web client Tailscale (port 5252) mati. Login
+dari IP publik ditampilkan sebagai info (wajar selama setup). Konfigurasi
+Tailscale Serve/Services ditampilkan sebagai info (daftar service dan
+endpoint-nya); **Funnel** (aplikasi dibuka ke internet publik lewat relay
+Tailscale, melewati UFW) ditandai AWAS.
 
 ### Akses aplikasi (opsional, di luar hardening)
 

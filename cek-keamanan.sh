@@ -114,11 +114,14 @@ if [ $ROOT = 1 ]; then
     # (mis. user default cloud "ubuntu"/"debian") langsung jadi root.
     # /etc/sudoers-rs: sudo-rs (default Ubuntu 26.04) membacanya lebih dulu dari
     # /etc/sudoers kalau file itu ada, jadi ikut diperiksa.
-    np=$($S sh -c 'grep -HvE "^[[:space:]]*(#|$)" /etc/sudoers-rs /etc/sudoers /etc/sudoers.d/* 2>/dev/null' \
-        | grep 'NOPASSWD' | grep -vE ':[[:space:]]*(root[[:space:]]|Defaults)')
+    # "Defaults !authenticate" (atau Defaults:USER !authenticate) sama dengan
+    # NOPASSWD untuk semua/sebagian user, jadi ikut ditandai.
+    sudoers=$($S sh -c 'grep -HvE "^[[:space:]]*(#|$)" /etc/sudoers-rs /etc/sudoers /etc/sudoers.d/* 2>/dev/null')
+    np=$( { grep 'NOPASSWD' <<<"$sudoers" | grep -vE ':[[:space:]]*(root[[:space:]]|Defaults)'
+            grep -E ':[[:space:]]*Defaults[^#]*![[:space:]]*authenticate' <<<"$sudoers"; } || true)
     if [ -z "$np" ]; then ok "Tidak ada sudo tanpa password selain root"
     else
-        awas "Ada sudo tanpa password (NOPASSWD) selain root:"
+        awas "Ada sudo tanpa password (NOPASSWD / !authenticate) selain root:"
         sed 's/^/          /' <<<"$np"
         info "Perbaiki: hapus baris itu dengan  sudo visudo -f FILE  (FILE = nama sebelum ':')."
         info "User bawaan cloud (ubuntu/debian/admin) yang tidak kamu pakai: setelah login user-mu"
@@ -234,7 +237,7 @@ fi
 # traversal, peerapi) dikenali lewat PID utamanya, seperti cloudflared. UFW tidak
 # membuka port itu; koneksi langsung lewat NAT traversal, atau relay DERP.
 # Socket yang bind di alamat tailnet hanya bisa dicapai lewat tailnet.
-tsd=""; n_tsd=0; LABEL_SSH="SSH"
+tsd=""; n_tsd=0; tsd_daftar=""; LABEL_SSH="SSH"
 if [ "$MODE" = tailscale ]; then
     LABEL_SSH="SSH; UFW hanya mengizinkan lewat tailscale0"
     ts_pid=$(systemctl show -p MainPID --value tailscaled 2>/dev/null)
@@ -244,7 +247,7 @@ if [ "$MODE" = tailscale ]; then
 fi
 for p in $publik; do
     if [ -n "$cfd" ] && grep -qxF -- "$p" <<<"$cfd"; then n_cfd=$((n_cfd + 1)); continue; fi
-    if [ -n "$tsd" ] && grep -qxF -- "$p" <<<"$tsd"; then n_tsd=$((n_tsd + 1)); continue; fi
+    if [ -n "$tsd" ] && grep -qxF -- "$p" <<<"$tsd"; then n_tsd=$((n_tsd + 1)); tsd_daftar+=" $p"; continue; fi
     if [ "$MODE" = tailscale ] && ip_tailnet "${p%:*}"; then ok "$p (alamat tailnet, hanya bisa dicapai lewat tailnet)"; continue; fi
     # 68 (DHCPv4) / 546 (DHCPv6): klien DHCP systemd-networkd di VPS ber-IP dinamis,
     # bukan layanan; koneksi masuk tetap diblokir UFW.
@@ -256,7 +259,10 @@ for p in $publik; do
     esac
 done
 [ $n_cfd = 0 ] || ok "$n_cfd socket UDP cloudflared.service (Cloudflare Tunnel, koneksi keluar; bukan layanan)"
-[ $n_tsd = 0 ] || ok "$n_tsd socket tailscaled.service (WireGuard/peerapi; UFW tidak membukanya dari internet)"
+if [ $n_tsd != 0 ]; then
+    ok "$n_tsd socket tailscaled.service (WireGuard/peerapi; UFW tidak membukanya dari internet)"
+    info "  socket tailscaled:$tsd_daftar"
+fi
 
 judul "fail2ban [root]"
 if [ "$MODE" = tailscale ] && ! systemctl is-active -q fail2ban 2>/dev/null; then
@@ -375,7 +381,8 @@ print("TSC_SSH=" + b(pr.get("RunSSH")))
 print("TSC_DNS=" + b(pr.get("CorpDNS")))
 print("TSC_SHIELDS=" + b(pr.get("ShieldsUp")))
 print("TSC_ROUTES=" + " ".join(pr.get("AdvertiseRoutes") or []))
-print("TSC_AU=" + b((pr.get("AutoUpdate") or {}).get("Apply")))'
+print("TSC_AU=" + b((pr.get("AutoUpdate") or {}).get("Apply")))
+print("TSC_WEB=" + b(pr.get("RunWebClient")))'
 # Pembaca konfigurasi Tailscale Serve/Services. Skema JSON berbeda antar versi,
 # jadi diratakan menjadi "jalur = nilai"; output teks ditampilkan apa adanya.
 PY_SERVE='import json, sys
@@ -406,7 +413,7 @@ else
     systemctl is-active -q tailscaled && ok "tailscaled aktif" || awas "tailscaled TIDAK aktif: SSH lewat tailnet tidak bisa"
     systemctl is-enabled -q tailscaled && ok "tailscaled aktif saat boot" \
         || awas "tailscaled tidak aktif saat boot: setelah reboot SSH tidak bisa dicapai (sudo systemctl enable tailscaled)"
-    TSC_STATE="" TSC_TAGS="" TSC_NAMA="" TSC_IP="" TSC_EXP="" TSC_SSH="" TSC_DNS="" TSC_SHIELDS="" TSC_ROUTES="" TSC_AU=""
+    TSC_STATE="" TSC_TAGS="" TSC_NAMA="" TSC_IP="" TSC_EXP="" TSC_SSH="" TSC_DNS="" TSC_SHIELDS="" TSC_ROUTES="" TSC_AU="" TSC_WEB=""
     while IFS='=' read -r k v; do
         case $k in TSC_*) printf -v "$k" '%s' "$v";; esac
     done < <($S python3 -c "$PY_TS" 2>/dev/null)
@@ -425,25 +432,37 @@ else
     esac
     [ "$TSC_SHIELDS" != true ] || awas "Tailscale shields-up aktif: koneksi masuk lewat tailnet ditolak, termasuk SSH"
     [ "$TSC_DNS" != true ] || info "DNS tailnet (accept-dns) aktif; setup memasang false: sudo tailscale set --accept-dns=false"
+    [ "$TSC_WEB" != true ] || awas "Web client Tailscale aktif (port 5252 di IP tailnet): node bisa diatur lewat browser dari tailnet. Matikan: sudo tailscale set --webclient=false"
     [ -z "$TSC_ROUTES" ] || info "Node mengiklankan route: $TSC_ROUTES (bukan dari setup; pastikan memang perlu)"
-    if grep -rqsE '"origin=Tailscale' /etc/apt/apt.conf.d/ || [ "$TSC_AU" = true ]; then
+    if grep -rqsE '^[[:space:]]*"origin=Tailscale' /etc/apt/apt.conf.d/ || [ "$TSC_AU" = true ]; then
         ok "Paket tailscale ikut update otomatis"
     else
         awas "Paket tailscale tidak ikut update otomatis (jalankan ulang setup.sh)"
     fi
     # Tailscale Serve/Services: aplikasi yang listen di 127.0.0.1 dan dibuka hanya
     # lewat tailnet. Disengaja pemilik, jadi selalu INFO, tidak pernah AWAS.
-    serve=$($S timeout 20 tailscale serve get-config --all 2>/dev/null || true)
-    [ -n "$serve" ] || serve=$($S timeout 20 tailscale serve status --json 2>/dev/null || true)
-    serve_baris=$(python3 -c "$PY_SERVE" <<<"$serve" 2>/dev/null | grep -vE '^([[:space:]]*|version = .*)$' || true)
+    # Dua sumber: get-config --all (Services) dan serve status --json (serve di
+    # nama mesin, termasuk Funnel). Baris yang sama hanya ditampilkan sekali.
+    serve_baris=$( { for a in "get-config --all" "status --json"; do
+                         # shellcheck disable=SC2086
+                         $S timeout 20 tailscale serve $a 2>/dev/null | python3 -c "$PY_SERVE" 2>/dev/null
+                     done; } | grep -vE '^([[:space:]]*|version = .*|\{\})$' | awk '!s[$0]++' || true)
     if [ -z "$serve_baris" ] || grep -qi 'no serve config' <<<"$serve_baris"; then
         info "Tailscale Serve/Services: tidak ada konfigurasi"
     else
-        info "Tailscale Serve/Services (hanya bisa dicapai lewat tailnet; aplikasi di 127.0.0.1 = OK):"
+        info "Tailscale Serve/Services (aplikasi di 127.0.0.1 = OK; tanpa Funnel hanya bisa dicapai lewat tailnet):"
         head -n 40 <<<"$serve_baris" | sed 's/^/          /'
         [ "$(grep -c '' <<<"$serve_baris")" -le 40 ] || info "  ... (dipotong; lengkapnya: sudo tailscale serve status)"
         bukan_lokal=$(grep -oE '[a-z+]+://[^ ]+' <<<"$serve_baris" | grep -vE '://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)' | sort -u | paste -sd' ' || true)
         [ -z "$bukan_lokal" ] || info "  Backend bukan 127.0.0.1/localhost: $bukan_lokal (pastikan aplikasinya tidak listen ke internet, lihat 'Port yang terbuka ke luar')"
+    fi
+    # Funnel membuka aplikasi ke INTERNET publik lewat relay Tailscale, tanpa
+    # melewati UFW: bertentangan dengan "nol port masuk publik" mode ini.
+    funnel=$(sed -nE 's/^AllowFunnel\.(.+) = True$/\1/p' <<<"$serve_baris" | paste -sd' ')
+    if [ -n "$funnel" ]; then
+        awas "Tailscale Funnel aktif: $funnel terbuka ke INTERNET publik (lewat relay Tailscale, melewati UFW). Lihat: sudo tailscale funnel status; matikan: sudo tailscale funnel --https=PORT off"
+    else
+        ok "Tailscale Funnel tidak aktif (tidak ada aplikasi yang dibuka ke internet lewat Tailscale)"
     fi
 fi
 fi
@@ -524,7 +543,8 @@ elif [ $ROOT = 0 ]; then
 fi
 
 judul "Port yang dipesan (ip_local_reserved_ports)"
-info "$(cat /proc/sys/net/ipv4/ip_local_reserved_ports 2>/dev/null || echo -)"
+rp=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports 2>/dev/null || true)
+info "${rp:-(tidak ada)}"
 
 judul "Ringkasan"
 info "Hasil: $N_OK OK, $N_AWAS AWAS"
