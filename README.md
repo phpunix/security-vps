@@ -57,8 +57,10 @@ tailnet (lihat [bagian 7](#7-mode-tailscale)). Tailscale Services dengan aplikas
 di `127.0.0.1` juga teruji tanpa aturan UFW tambahan (lihat
 [Akses aplikasi](#akses-aplikasi-opsional-di-luar-hardening)). Mode tailscale
 juga teruji dari awal di Vultr Debian 13 (Tailscale 1.106, 0 AWAS; catatan
-image Vultr di [bagian 3](#3-alur-script)). Belum diuji: mode
-tailscale di Ubuntu 26.04, dan port custom. Mode publik
+image Vultr di [bagian 3](#3-alur-script)), dan di UpCloud Ubuntu 26.04
+(Tailscale 1.106, 0 AWAS) dengan Device Approval aktif: `tailscale up` menunggu
+sampai VPS di-Approve di admin console, lalu script lanjut sendiri. Belum
+diuji: mode tailscale dengan port custom. Mode publik
 tidak berubah (dry-run dan audit identik dengan versi sebelumnya, kecuali
 pertanyaan mode dan file `/etc/security-vps/mode`).
 
@@ -340,7 +342,7 @@ Khusus VPS baru; VPS yang sudah di-setup mode publik tetap mode publik.
 | Langkah | Mode tailscale |
 |---|---|
 | 0 | Tanya tag (default `tag:server`, beberapa dipisah koma). Port SSH default **22** (tanpa pindah port; port 1024-65535 tetap boleh, lewat transisi dua tahap). Whitelist IP tidak ditanya |
-| 4b | Pasang Tailscale dari repo apt resminya (`pkgs.tailscale.com`, tanpa `curl \| sh`), `tailscale up --advertise-tags=TAG --accept-dns=false --ssh=false`: buka URL login yang tampil di browser. Auth key tidak dipakai/disimpan. Diperiksa: Running, tag sesuai, `tailscaled` aktif saat boot, key expiry mati (node ber-tag biasanya otomatis), Tailscale SSH mati, shields-up mati |
+| 4b | Pasang Tailscale dari repo apt resminya (`pkgs.tailscale.com`, tanpa `curl \| sh`), `tailscale up --advertise-tags=TAG --accept-dns=false --ssh=false`: buka URL login yang tampil di browser (Device Approval aktif: Approve VPS di admin console, Machines; script menunggu). Auth key tidak dipakai/disimpan. Diperiksa: Running, tag sesuai, `tailscaled` aktif saat boot, key expiry mati (node ber-tag biasanya otomatis), Tailscale SSH mati, shields-up mati |
 | 5 | UFW: 22/tcp publik **sementara** (sesi setup masih lewat internet) + `allow in on tailscale0` untuk port SSH |
 | 7 | Uji login lewat tailnet: `ssh USER@NAMA-MAGICDNS-VPS`. Script memeriksa log bahwa login datang dari IP tailnet (`100.64.0.0/10` / `fd7a:115c:a1e0::/48`) |
 | 8 | Hapus aturan 22/tcp publik: tidak ada port masuk dari internet |

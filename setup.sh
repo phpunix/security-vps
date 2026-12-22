@@ -1081,6 +1081,8 @@ if [ $DRY = 0 ] && [ "$TS_STATE" = Running ]; then
 else
     info "Perintah berikut menampilkan URL login: buka di browser PC/HP, login dengan akun"
     info "admin tailnet. Script menunggu sampai login selesai. Auth key tidak dipakai/disimpan."
+    info "Device Approval aktif di tailnet? Setelah login, Approve VPS ini di admin console"
+    info "(Machines); script menunggu sampai disetujui."
     info "Ditolak 'requested tags ... invalid or not permitted'? Tambahkan tagOwners untuk"
     info "$TAGS di policy tailnet (contoh di langkah 0), lalu jalankan ulang script."
     run -t "Gabung tailnet (tag $TAGS, tanpa Tailscale SSH, tanpa DNS tailnet)" \
