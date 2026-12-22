@@ -40,7 +40,7 @@ sebagai root) dan audit `cek-keamanan.sh` (hanya membaca). Lihat `README.md`.
     pembatas tailnet adalah policy-nya; yang dijamin UFW adalah internet),
   - aturan 22/tcp publik hanya sementara selama setup dan dihapus (langkah 8)
     setelah login lewat tailnet terbukti dari log dengan IP asal tailnet
-    (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`); uji itu hanya dilewati kalau
+    (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) ke alamat di `tailscale0`; uji itu hanya dilewati kalau
     konfigurasi akhir sama persis dan port publik sudah tertutup (`TS_AKHIR`),
   - port SSH selalu 22 (tidak ditanya, tanpa pindah port; opsi port custom
     dihapus karena tidak menambah keamanan dan tidak pernah teruji),

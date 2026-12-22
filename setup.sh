@@ -132,9 +132,7 @@ run() {
     GAGAL_DESC="$desc gagal - lihat keterangan di atas."
     return $rc
 }
-# tunggu "keterangan" DETIK perintah...: cek tiap detik sampai berhasil atau
-# batas waktu habis. Untuk layanan yang butuh waktu siap setelah restart.
-# fail2ban yang baru dipasang membaca riwayat journal ke belakang, termasuk uji
+# bebaskan_ip_sendiri: fail2ban yang baru dipasang membaca riwayat journal ke belakang, termasuk uji
 # login root pemilik di langkah 7 ("ROOT LOGIN REFUSED", 2 kegagalan per uji).
 # Ban dari aksi nftables juga memutus sesi yang sedang terbuka di port itu.
 # Bebaskan IP yang dipakai untuk setup ini kalau ikut ter-ban.
@@ -150,6 +148,8 @@ bebaskan_ip_sendiri() {
         fi
     done
 }
+# tunggu "keterangan" DETIK perintah...: cek tiap detik sampai berhasil atau
+# batas waktu habis. Untuk layanan yang butuh waktu siap setelah restart.
 tunggu() {
     local desc=$1 maks=$2 i; shift 2
     catat "  \$ tunggu maks $maks dtk: $*"
@@ -236,10 +236,15 @@ ip_tailnet() {
 # terbukti_login USER PORT SEJAK [tailnet]: ada login USER dengan key sejak SEJAK
 # yang koneksinya MASIH TERBUKA ke PORT. Log sshd (LogLevel INFO) tidak mencatat
 # port server, jadi IP:port klien dari log dicocokkan dengan koneksi aktif di ss.
-# "tailnet": login itu juga harus datang dari IP Tailscale (bukti jalur tailnet).
+# "tailnet": login itu juga harus datang dari IP Tailscale dan masuk ke alamat di
+# interface tailscale0. IP asal saja tidak cukup: 100.64.0.0/10 juga dipakai NAT
+# sebagian provider, padahal port publik ditutup atas dasar bukti ini.
 terbukti_login() {
-    local u=$1 p=$2 sejak=$3 hanya_tailnet=${4:-} ip cp aktif
-    aktif=$(ss -tnH state established "( sport = :$p )" | awk '{print $4}')
+    local u=$1 p=$2 sejak=$3 hanya_tailnet=${4:-} ip cp aktif ts_alamat=""
+    [ -z "$hanya_tailnet" ] || ts_alamat=$(ip -o addr show dev tailscale0 2>/dev/null \
+        | awk '{sub(/\/.*/, "", $4); print ($4 ~ /:/) ? "[" $4 "]" : $4}' | paste -sd' ' || true)
+    aktif=$(ss -tnH state established "( sport = :$p )" \
+        | awk -v tn="$hanya_tailnet" -v a=" $ts_alamat " '{l = $3; sub(/:[0-9]+$/, "", l)} tn == "" || index(a, " " l " ") {print $4}')
     while read -r ip cp; do
         [ -n "$cp" ] || continue
         [ -z "$hanya_tailnet" ] || ip_tailnet "$ip" || continue
@@ -389,7 +394,7 @@ pilih_kunci() {
     while :; do
         baca j "${TANYA}Nomor key yang disalin (mis. 1 atau 1 3; 'semua'): "; catat "    pilih key -> $j"
         if [ "${j,,}" = semua ]; then pilih=$(seq "$n"); break; fi
-        pilih=$(tr -s ' ,' '\n' <<<"$j" | grep -E '^[0-9]+$' | sort -un || true)
+        pilih=$(tr -s ' ,' '\n' <<<"$j" | grep -E '^[0-9]+$' | sed -E 's/^0+([0-9])/\1/' | sort -un || true)
         if [ -n "$pilih" ] && [ "$(tr ' ,' '\n\n' <<<"$j" | grep -c .)" = "$(grep -c . <<<"$pilih")" ] \
            && [ "$(tail -1 <<<"$pilih")" -le "$n" ] && [ "$(head -1 <<<"$pilih")" -ge 1 ]; then break; fi
         awas "Pilihan '$j' tidak valid; ketik nomor 1-$n (dipisah spasi) atau 'semua'." >&2
@@ -552,7 +557,7 @@ fi
 # terdeteksi otomatis oleh deteksi_sesi (SSH_CONNECTION, atau journal kalau
 # lewat sudo); tanpa whitelist kalau tidak terdeteksi (mis. web console).
 # Mode publik: nama user dan port SSH sengaja tanpa default, wajib diketik.
-# Mode tailscale: port default 22 (SSH tidak terlihat dari internet, jadi
+# Mode tailscale: port selalu 22 (SSH tidak terlihat dari internet, jadi
 # tidak perlu pindah port), tag default tag:server, tanpa whitelist.
 DEF_SWAP=4G DEF_ZONA=Asia/Jakarta DEF_WL=${KLIEN:--} DEF_TAGS=${TAGS_LAMA:-tag:server}
 if [ "$MODE" = tailscale ]; then
@@ -661,6 +666,11 @@ if swapon --show --noheadings | grep . >/dev/null; then
 else
     tanya SWAP "Ukuran swap, misalnya 2G/4G (0 = tanpa swap)" "$DEF_SWAP"
     [[ $SWAP =~ ^(0|[1-9][0-9]*[MG])$ ]] || gagal "Ukuran swap tidak valid: $SWAP"
+    # Disk yang penuh karena swap menggagalkan update; sisakan minimal 1G.
+    swap_mb=${SWAP%[MG]}; [[ $SWAP != *G ]] || swap_mb=$((swap_mb * 1024))
+    sisa_mb=$(df --output=avail -BM / 2>/dev/null | tail -1 | tr -dc '0-9' || true)
+    [ -z "$sisa_mb" ] || [ "$SWAP" = 0 ] || [ $((swap_mb + 1024)) -le "$sisa_mb" ] \
+        || gagal "Sisa disk $((sisa_mb / 1024))G tidak cukup untuk swap $SWAP (harus tersisa minimal 1G). Jalankan ulang dengan ukuran lebih kecil, atau 0."
 fi
 
 # Whitelist yang dipasang run sebelumnya, dari aturan UFW (dikenali dari
@@ -998,7 +1008,9 @@ fi
 CMD_LABEL="apt-get install ${PAKET[*]}" run "Install ${PAKET[*]}" "${APT[@]}" install "${PAKET[@]}"
 if [ -f /var/run/reboot-required ]; then
     awas "Update butuh reboot."
-    if yakin "Reboot sekarang? Setelah login root lagi, jalankan ulang script ini" y; then
+    if [ $DRY = 1 ]; then
+        info "(dry-run: di sini script menawarkan reboot; alur dilanjutkan seolah dijawab tidak)"
+    elif yakin "Reboot sekarang? Setelah login root lagi, jalankan ulang script ini" y; then
         run "Reboot" reboot; exit 0
     fi
     info "Lanjut tanpa reboot; reboot setelah script selesai."
@@ -1034,7 +1046,10 @@ fi
 run "Masukkan $USERNAME ke grup sudo" usermod -aG sudo "$USERNAME"
 
 run "Buat $H/.ssh" install -d -m 700 -o "$USERNAME" -g "$USERNAME" "$H/.ssh"
-if [ -s "$RK" ]; then
+# File root tanpa key yang valid (mis. hanya komentar) diperlakukan seperti tidak
+# ada: langkah 0 sudah memastikan $USERNAME punya key sendiri.
+RK_PAKAI=0; [ $RK_ADA = 0 ] || [ ! -s "$RK" ] || RK_PAKAI=1
+if [ $RK_PAKAI = 1 ]; then
     # Buang opsi di depan key (mis. cloud-init: command="echo 'Please login as
     # the user ubuntu';exit 142" ssh-ed25519 ...): disalin apa adanya, login
     # user hanya menjalankan perintah itu lalu langsung keluar.
@@ -1050,9 +1065,9 @@ if [ -s "$RK" ]; then
     # Disalin ke user sudo berarti pemiliknya ikut bisa masuk; pemilik memilih.
     KUNCI_ROOT=$(pilih_kunci "$KUNCI_ROOT") || gagal "Pemilihan key tidak selesai (input terputus). Jalankan ulang script dari terminal."
 fi
-if [ -s "$RK" ] && [ ! -s "$AK" ]; then
+if [ $RK_PAKAI = 1 ] && [ ! -s "$AK" ]; then
     tulis "Salin key root ke $USERNAME (tanpa opsi)" "$AK" 600 <<<"$KUNCI_ROOT"
-elif [ -s "$RK" ]; then
+elif [ $RK_PAKAI = 1 ]; then
     # Tambahkan key root yang belum ada, tanpa menghapus key milik user.
     while IFS= read -r k; do
         grep -qxF -- "$k" "$AK" || tambah_baris "Tambah key root ke $AK" "$AK" "$k"
@@ -1092,7 +1107,11 @@ langkah "4. Swap"
 if [ "$SWAP" = 0 ]; then
     info "Dilewati"
 else
-    run "Buat /swapfile $SWAP" fallocate -l "$SWAP" /swapfile
+    swap_baru=0; [ -e /swapfile ] || swap_baru=1
+    run "Buat /swapfile $SWAP" fallocate -l "$SWAP" /swapfile || {
+        [ $swap_baru = 0 ] || rm -f /swapfile   # file setengah jadi tetap memakan disk
+        gagal "/swapfile $SWAP tidak bisa dibuat. Jalankan ulang dengan ukuran lebih kecil, atau 0."
+    }
     run "Izin /swapfile 600" chmod 600 /swapfile
     run "Format swap" mkswap /swapfile
     run "Aktifkan swap" swapon /swapfile
@@ -1201,6 +1220,16 @@ if dengar 22; then
 fi
 run "Buka $PORT/tcp (rate-limit)" ufw limit "$PORT/tcp" comment 'SSH'
 fi  # mode
+# Run yang terhenti sebelum langkah 6 lalu diulang dengan port atau mode lain
+# meninggalkan aturan buatan script (dikenali dari komentarnya). Dicabut hanya
+# kalau tidak ada yang listen di port itu.
+for p in $(ufw status 2>/dev/null | sed -nE 's/^([0-9]+)\/tcp +LIMIT( IN)? +Anywhere +# SSH$/\1/p'); do
+    if [ "$p" = "$PORT" ] || dengar "$p"; then continue; fi
+    run "Cabut aturan UFW sisa run sebelumnya ($p/tcp)" ufw delete limit "$p/tcp"
+done
+if [ "$MODE" = publik ] && ufw status 2>/dev/null | grep -E '^22/tcp on tailscale0 .*# SSH via Tailscale$' >/dev/null; then
+    run "Cabut aturan UFW sisa mode tailscale" ufw delete allow in on tailscale0 to any port 22 proto tcp
+fi
 if [ -n "$WL_BUANG" ]; then
     for ip in $(wl_ufw); do
         [[ " $WL_BUANG " == *" $ip "* ]] || continue
@@ -1236,9 +1265,7 @@ run "Status UFW" ufw status verbose
 # Debian tidak menyalakan dua pengaman kernel yang sudah bawaan Ubuntu
 # (10-ptrace.conf, 10-kernel-hardening.conf): ptrace hanya ke proses turunan
 # sendiri, dan alamat memori kernel disembunyikan dari user biasa. File hanya
-# ditulis kalau kedua pengaturan ada dan bisa diubah (mis. bukan container):
-# "sysctl --system" di langkah 6 membaca semua file, dan pengaturan yang gagal
-# disetel membuatnya error.
+# ditulis kalau kedua pengaturan ada dan bisa diubah (mis. bukan container).
 if [ "$ID" = debian ]; then
     F_KERNEL=/etc/sysctl.d/90-kernel-hardening.conf
     ISI_KERNEL='# Dari security-vps: samakan dengan bawaan Ubuntu.
@@ -1260,7 +1287,7 @@ kernel.kptr_restrict = 1'
 fi
 
 # ---------------------------------------------------------------------------
-if [ "$MODE" = tailscale ] && [ "$PORT" = 22 ]; then
+if [ "$MODE" = tailscale ]; then
     langkah "6. Hardening SSH (port 22 tetap; publik ditutup di langkah 8)"
 else
     langkah "6. Hardening SSH + buka port $PORT (port 22 tetap aktif sementara)"
@@ -1274,7 +1301,7 @@ if [ "$PORT" -ge "$LO" ] && [ "$PORT" -le "$HI" ]; then
     BARU=$(printf '%s,%s' "$LAMA" "$PORT" | tr ',' '\n' | grep -E '^[0-9]+(-[0-9]+)?$' | sort -t- -k1,1n -k2,2n -u | paste -sd,)
     if [ "$LAMA" != "$BARU" ]; then
         tulis "Pesan port $PORT di $F" "$F" 644 <<<"net.ipv4.ip_local_reserved_ports = $BARU"
-        run "Terapkan sysctl" sysctl -q --system
+        run "Terapkan $F" sysctl -q -p "$F"
     fi
     info "Port dipesan: $(cat /proc/sys/net/ipv4/ip_local_reserved_ports)"
 else
@@ -1358,10 +1385,10 @@ fi
 # + uji login langkah 7, karena langkah 3 dan 7 dilewati kalau port 22 sudah
 # tutup, dan langkah 10 hanya bertanya. sshd sempat listen di 22, tapi tanpa
 # aturan UFW 22 port itu tidak terbuka ke luar.
-# Mode tailscale dengan port 22: tidak ada pindah port, jadi langsung
+# Mode tailscale (selalu port 22): tidak ada pindah port, jadi langsung
 # konfigurasi akhir. Jalan kembali selama setup adalah port 22 PUBLIK (aturan
 # UFW langkah 5), yang baru ditutup di langkah 8 setelah login tailnet terbukti.
-if [ "$MODE" = tailscale ] && [ "$PORT" = 22 ]; then
+if [ "$MODE" = tailscale ]; then
     pasang_ssh "Pasang konfigurasi SSH akhir (Port 22, tanpa pindah port)" "$KONF" 22
 elif [ $DRY = 0 ] && [ "$(cat "$SSHD_CONF" 2>/dev/null)" = "$KONF" ] && ! aturan22; then
     ok "Konfigurasi SSH akhir (hanya port $PORT) sudah terpasang di run sebelumnya"
@@ -1549,7 +1576,7 @@ fi  # mode publik (fail2ban)
 
 # ---------------------------------------------------------------------------
 langkah "10. Nonaktifkan key root"
-if [ $RK_ADA = 1 ]; then
+if [ $RK_ADA = 1 ] || [ -s "$RK" ]; then
     info "Login root via SSH sudah ditolak; key root dinonaktifkan sebagai lapisan cadangan."
     info "Setelah ini jalan darurat hanya web console provider (password root)."
     JALUR="port $PORT"; [ "$MODE" = publik ] || JALUR="tailnet (port $PORT)"

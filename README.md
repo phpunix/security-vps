@@ -346,7 +346,7 @@ Khusus VPS baru; VPS yang sudah di-setup mode publik tetap mode publik.
 | 0 | Tanya tag (default `tag:server`, beberapa dipisah koma). Port SSH selalu **22** (tidak ditanya, tanpa pindah port: SSH tidak terlihat dari internet, jadi port lain tidak menambah keamanan). Whitelist IP tidak ditanya |
 | 4b | Pasang Tailscale dari repo apt resminya (`pkgs.tailscale.com`, tanpa `curl \| sh`), `tailscale up --advertise-tags=TAG --accept-dns=false --ssh=false`: buka URL login yang tampil di browser (Device Approval aktif: Approve VPS di admin console, Machines; script menunggu). Auth key tidak dipakai/disimpan. Diperiksa: Running, tag sesuai, `tailscaled` aktif saat boot, key expiry mati (node ber-tag biasanya otomatis), Tailscale SSH mati, shields-up mati |
 | 5 | UFW: 22/tcp publik **sementara** (sesi setup masih lewat internet) + `allow in on tailscale0` untuk port SSH |
-| 7 | Uji login lewat tailnet: `ssh USER@NAMA-MAGICDNS-VPS`. Script memeriksa log bahwa login datang dari IP tailnet (`100.64.0.0/10` / `fd7a:115c:a1e0::/48`) |
+| 7 | Uji login lewat tailnet: `ssh USER@NAMA-MAGICDNS-VPS`. Script memeriksa log bahwa login datang dari IP tailnet (`100.64.0.0/10` / `fd7a:115c:a1e0::/48`) ke alamat `tailscale0` |
 | 8 | Hapus aturan 22/tcp publik: tidak ada port masuk dari internet |
 | 9 | fail2ban dilewati otomatis |
 | 11 | Paket `tailscale` ikut update otomatis (`/etc/apt/apt.conf.d/52unattended-tailscale`) |
