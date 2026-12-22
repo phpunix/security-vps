@@ -5,6 +5,8 @@
 #
 # Port SSH yang diharapkan dibaca dari /etc/ssh/sshd_config.d/00-hardening.conf
 # (dipasang setup.sh); bisa ditimpa: PORT_SSH=2222 ./cek-keamanan.sh
+# Mode akses SSH (publik/tailscale) dibaca dari /etc/security-vps/mode; tanpa
+# file itu (VPS yang di-setup sebelum ada mode) = publik.
 #
 # Kode keluar: 0 = semua OK, 1 = ada AWAS, 2 = bagian [root] dilewati (tanpa sudo),
 # 3 = AWAS hanya soal reboot: kernel baru, atau layanan yang masih memakai
@@ -16,6 +18,16 @@ export LC_ALL=C.UTF-8
 # Baris Port terakhir: saat transisi (22 + port baru) yang terakhir adalah port baru.
 PORT_SSH=${PORT_SSH:-$(sed -nE 's/^Port[[:space:]]+([0-9]+).*/\1/p' /etc/ssh/sshd_config.d/00-hardening.conf 2>/dev/null | tail -1)}
 PORT_SSH=${PORT_SSH:-22}   # belum di-setup: port bawaan sshd
+MODE=$(sed -n 's/^MODE=//p' /etc/security-vps/mode 2>/dev/null); MODE=${MODE:-publik}
+TAGS=$(sed -n 's/^TAGS=//p' /etc/security-vps/mode 2>/dev/null)
+# ip_tailnet ALAMAT: 100.64.0.0/10 atau fd7a:115c:a1e0::/48 (hanya bisa dicapai lewat tailnet).
+ip_tailnet() {
+    local a=${1#[}; a=${a%]}
+    if [[ $a =~ ^100\.([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
+        (( BASH_REMATCH[1] >= 64 && BASH_REMATCH[1] <= 127 )); return
+    fi
+    [[ ${a,,} == fd7a:115c:a1e0:* ]]
+}
 N_OK=0; N_AWAS=0; N_REBOOT=0; DAFTAR_AWAS=()
 ok()   { printf '  \033[32mOK\033[0m    %s\n' "$*"; N_OK=$((N_OK+1)); }
 awas() { printf '  \033[33mAWAS\033[0m  %s\n' "$*"; N_AWAS=$((N_AWAS+1)); DAFTAR_AWAS+=("$*"); }
@@ -29,6 +41,8 @@ if sudo -n true 2>/dev/null; then ROOT=1; S="sudo -n"; else ROOT=0; S=""; fi
 
 judul "Sistem"
 . /etc/os-release; info "$PRETTY_NAME, kernel $(uname -r), uptime $(uptime -p), zona waktu $(timedatectl show -p Timezone --value 2>/dev/null || echo '?')"
+if [ "$MODE" = tailscale ]; then info "Mode akses SSH: tailscale (tag ${TAGS:-?}; SSH hanya lewat tailnet)"
+else info "Mode akses SSH: publik"; fi
 # needrestart -b: kernel, layanan, dan sesi yang masih memakai versi lama. Mode
 # batch hanya membaca, tidak pernah me-restart (juga dengan $nrconf{restart} =
 # 'a'); "-r l" sebagai pengaman tambahan. Dipakai di sini (kernel) dan di
@@ -152,6 +166,29 @@ if [ $ROOT = 1 ]; then
     st=$($S ufw status verbose 2>/dev/null)
     grep -q "Status: active" <<<"$st" && ok "UFW aktif" || awas "UFW TIDAK aktif"
     grep -q "Default: deny (incoming)" <<<"$st" && ok "Default tolak koneksi masuk" || awas "Default incoming bukan deny"
+    aturan=$(sed -n '/^--/,$p' <<<"$st" | tail -n +2 | grep -E ' (ALLOW|LIMIT)( IN| FWD)? ' || true)
+  if [ "$MODE" = tailscale ]; then
+    # Mode tailscale: nol port masuk dari internet; di tailscale0 hanya port SSH.
+    grep -E "^$PORT_SSH/tcp on tailscale0 +ALLOW IN +Anywhere " <<<"$st" >/dev/null \
+        && ok "$PORT_SSH/tcp hanya lewat tailscale0 (IPv4)" || awas "Tidak ada aturan '$PORT_SSH/tcp on tailscale0 ALLOW IN' (IPv4)"
+    if grep -q '^IPV6=yes' /etc/default/ufw 2>/dev/null; then
+        grep -E "^$PORT_SSH/tcp \(v6\) on tailscale0 +ALLOW IN +Anywhere \(v6\)" <<<"$st" >/dev/null \
+            && ok "$PORT_SSH/tcp hanya lewat tailscale0 (IPv6)" || awas "Tidak ada aturan '$PORT_SSH/tcp (v6) on tailscale0 ALLOW IN' (IPv6)"
+    fi
+    publik_ufw=$(grep -v ' on tailscale0 ' <<<"$aturan" || true)
+    if [ -z "$publik_ufw" ]; then ok "UFW tidak membuka port apa pun ke internet"
+    else
+        awas "UFW membuka port ke internet (mode tailscale: harus nol):"
+        sed 's/^/          /' <<<"$publik_ufw"
+        info "Perbaiki (setelah login lewat tailnet terbukti): sudo ufw status numbered, sudo ufw delete N"
+    fi
+    ts_lain=$(grep ' on tailscale0 ' <<<"$aturan" | awk -v p="$PORT_SSH/tcp" '$1 != p' || true)
+    if [ -z "$ts_lain" ]; then ok "Di tailscale0 hanya port SSH $PORT_SSH yang diizinkan"
+    else
+        awas "UFW mengizinkan selain port SSH di tailscale0 (mode tailscale: hanya port SSH):"
+        sed 's/^/          /' <<<"$ts_lain"
+    fi
+  else
     grep -E "^$PORT_SSH/tcp +LIMIT IN +Anywhere " <<<"$st" >/dev/null \
         && ok "$PORT_SSH/tcp LIMIT dari mana saja (IPv4)" || awas "Tidak ada aturan '$PORT_SSH/tcp LIMIT IN Anywhere' (IPv4)"
     if grep -q '^IPV6=yes' /etc/default/ufw 2>/dev/null; then
@@ -169,13 +206,13 @@ if [ $ROOT = 1 ]; then
     # Aturan yang membuka port selain SSH. Port tanpa program yang listen tidak
     # terlihat di "Port yang terbuka ke luar", jadi aturan seperti "allow 8080"
     # atau "Anywhere ALLOW IN <ip>" (semua port) baru ketahuan di sini.
-    aturan=$(sed -n '/^--/,$p' <<<"$st" | tail -n +2 | grep -E ' (ALLOW|LIMIT)( IN| FWD)? ' || true)
     ekstra=$(awk -v p="$PORT_SSH/tcp" '$1 != p' <<<"$aturan")
     if [ -z "$ekstra" ]; then ok "UFW hanya membuka port SSH $PORT_SSH"
     else
         awas "UFW membuka selain port SSH (pastikan memang perlu):"
         sed 's/^/          /' <<<"$ekstra"
     fi
+  fi  # mode
     sed -n '/^--/,$p' <<<"$st" | tail -n +2 | grep -v '^$' | sed 's/^/        /'
 fi
 
@@ -190,21 +227,38 @@ cf_pid=$(systemctl show -p MainPID --value cloudflared 2>/dev/null)
 if [ $ROOT = 1 ] && [ -n "$cf_pid" ] && [ "$cf_pid" != 0 ]; then
     cfd=$($S ss -ulnpH 2>/dev/null | awk -v pid="pid=$cf_pid," 'index($0, pid) {print $4}' | sort -u)
 fi
+# Mode tailscale: socket milik tailscaled.service (UDP 41641 WireGuard/NAT
+# traversal, peerapi) dikenali lewat PID utamanya, seperti cloudflared. UFW tidak
+# membuka port itu; koneksi langsung lewat NAT traversal, atau relay DERP.
+# Socket yang bind di alamat tailnet hanya bisa dicapai lewat tailnet.
+tsd=""; n_tsd=0; LABEL_SSH="SSH"
+if [ "$MODE" = tailscale ]; then
+    LABEL_SSH="SSH; UFW hanya mengizinkan lewat tailscale0"
+    ts_pid=$(systemctl show -p MainPID --value tailscaled 2>/dev/null)
+    if [ $ROOT = 1 ] && [ -n "$ts_pid" ] && [ "$ts_pid" != 0 ]; then
+        tsd=$( { $S ss -tlnpH; $S ss -ulnpH; } 2>/dev/null | awk -v pid="pid=$ts_pid," 'index($0, pid) {print $4}' | sort -u)
+    fi
+fi
 for p in $publik; do
     if [ -n "$cfd" ] && grep -qxF -- "$p" <<<"$cfd"; then n_cfd=$((n_cfd + 1)); continue; fi
+    if [ -n "$tsd" ] && grep -qxF -- "$p" <<<"$tsd"; then n_tsd=$((n_tsd + 1)); continue; fi
+    if [ "$MODE" = tailscale ] && ip_tailnet "${p%:*}"; then ok "$p (alamat tailnet, hanya bisa dicapai lewat tailnet)"; continue; fi
     # 68 (DHCPv4) / 546 (DHCPv6): klien DHCP systemd-networkd di VPS ber-IP dinamis,
     # bukan layanan; koneksi masuk tetap diblokir UFW.
     case "$p" in
-        *:"$PORT_SSH") ok "$p (SSH)";;
+        *:"$PORT_SSH") ok "$p ($LABEL_SSH)";;
         *:68|*:546)    ok "$p (klien DHCP, bukan layanan)";;
         *:5355|*:5353) awas "$p terbuka ke luar - LLMNR/mDNS systemd-resolved, tidak perlu di VPS (jalankan ulang setup.sh, atau LLMNR=no + MulticastDNS=no di /etc/systemd/resolved.conf.d/)";;
         *)             awas "$p terbuka ke luar - pastikan memang perlu";;
     esac
 done
 [ $n_cfd = 0 ] || ok "$n_cfd socket UDP cloudflared.service (Cloudflare Tunnel, koneksi keluar; bukan layanan)"
+[ $n_tsd = 0 ] || ok "$n_tsd socket tailscaled.service (WireGuard/peerapi; UFW tidak membukanya dari internet)"
 
 judul "fail2ban [root]"
-if [ $ROOT = 1 ]; then
+if [ "$MODE" = tailscale ] && ! systemctl is-active -q fail2ban 2>/dev/null; then
+    info "Dilewati: mode tailscale tanpa fail2ban (tidak ada port SSH publik yang bisa diserang bot)"
+elif [ $ROOT = 1 ]; then
     systemctl is-active -q fail2ban && ok "fail2ban aktif" || awas "fail2ban TIDAK aktif"
     aktif=$($S fail2ban-client status 2>/dev/null | sed -n 's/.*Jail list:\s*//p' | tr -d ',')
     # Port dibaca dari aksi jail yang sedang berjalan, bukan dari file konfigurasi.
@@ -298,6 +352,99 @@ if [ $ROOT = 1 ]; then
     fi
 fi
 
+# Pembaca status Tailscale untuk bagian "Tailscale" (dijalankan dengan sudo -n).
+PY_TS='import json, subprocess
+def j(*a):
+    try:
+        return json.loads(subprocess.run(a, capture_output=True, text=True, timeout=20).stdout or "{}")
+    except Exception:
+        return {}
+def b(x):
+    return "" if x is None else str(x).lower()
+st = j("tailscale", "status", "--json"); pr = j("tailscale", "debug", "prefs")
+s = st.get("Self") or {}
+print("TSC_STATE=" + (st.get("BackendState") or ""))
+print("TSC_TAGS=" + ",".join(sorted(s.get("Tags") or [])))
+print("TSC_NAMA=" + (s.get("DNSName") or "").rstrip("."))
+print("TSC_IP=" + " ".join(s.get("TailscaleIPs") or []))
+print("TSC_EXP=" + (s.get("KeyExpiry") or ""))
+print("TSC_SSH=" + b(pr.get("RunSSH")))
+print("TSC_DNS=" + b(pr.get("CorpDNS")))
+print("TSC_SHIELDS=" + b(pr.get("ShieldsUp")))
+print("TSC_ROUTES=" + " ".join(pr.get("AdvertiseRoutes") or []))
+print("TSC_AU=" + b((pr.get("AutoUpdate") or {}).get("Apply")))'
+# Pembaca konfigurasi Tailscale Serve/Services. Skema JSON berbeda antar versi,
+# jadi diratakan menjadi "jalur = nilai"; output teks ditampilkan apa adanya.
+PY_SERVE='import json, sys
+t = sys.stdin.read().strip()
+try:
+    d = json.loads(t)
+except Exception:
+    print(t); sys.exit()
+def jalan(x, p):
+    if isinstance(x, dict):
+        for k, v in x.items():
+            jalan(v, p + [str(k)])
+    elif isinstance(x, list):
+        for i, v in enumerate(x):
+            jalan(v, p + [str(i)])
+    elif x not in (None, False, ""):
+        print(".".join(p) + " = " + str(x))
+jalan(d, [])'
+
+# Mode tailscale: SSH hanya bisa dicapai selama node ini sehat di tailnet.
+if [ "$MODE" = tailscale ]; then
+judul "Tailscale [root]"
+if [ $ROOT = 0 ]; then
+    info "[root] status Tailscale dilewati"
+elif ! command -v tailscale >/dev/null; then
+    awas "tailscale tidak terpasang: di mode tailscale SSH tidak bisa dicapai"
+else
+    systemctl is-active -q tailscaled && ok "tailscaled aktif" || awas "tailscaled TIDAK aktif: SSH lewat tailnet tidak bisa"
+    systemctl is-enabled -q tailscaled && ok "tailscaled aktif saat boot" \
+        || awas "tailscaled tidak aktif saat boot: setelah reboot SSH tidak bisa dicapai (sudo systemctl enable tailscaled)"
+    TSC_STATE="" TSC_TAGS="" TSC_NAMA="" TSC_IP="" TSC_EXP="" TSC_SSH="" TSC_DNS="" TSC_SHIELDS="" TSC_ROUTES="" TSC_AU=""
+    while IFS='=' read -r k v; do
+        case $k in TSC_*) printf -v "$k" '%s' "$v";; esac
+    done < <($S python3 -c "$PY_TS" 2>/dev/null)
+    [ "$TSC_STATE" = Running ] && ok "Node tersambung ke tailnet (Running)" \
+        || awas "Node tidak tersambung ke tailnet (status: ${TSC_STATE:-tidak terbaca}): SSH tidak bisa dicapai"
+    info "Nama MagicDNS: ${TSC_NAMA:-?}, IP Tailscale: ${TSC_IP:-?}"
+    mau_tag=$(tr ',' '\n' <<<"$TAGS" | awk 'NF' | sort -u | paste -sd,)
+    if [ -n "$mau_tag" ] && [ "$TSC_TAGS" = "$mau_tag" ]; then ok "Tag node: $TSC_TAGS"
+    else awas "Tag node: ${TSC_TAGS:-tanpa tag} (harusnya ${mau_tag:-?}; isolasi lewat policy tailnet bergantung pada tag ini)"; fi
+    [ -z "$TSC_EXP" ] && ok "Key expiry mati (node tidak keluar dari tailnet dengan sendirinya)" \
+        || awas "Key node kedaluwarsa $TSC_EXP: setelah itu SSH tidak bisa dicapai. Nonaktifkan key expiry di admin console Tailscale"
+    case $TSC_SSH in
+        false) ok "Tailscale SSH mati (SSH lewat sshd dengan hardening)";;
+        true)  awas "Tailscale SSH aktif: melewati sshd (AllowUsers, key-only, log). Matikan: sudo tailscale set --ssh=false";;
+        *)     info "Status Tailscale SSH tidak terbaca (tailscale debug prefs)";;
+    esac
+    [ "$TSC_SHIELDS" != true ] || awas "Tailscale shields-up aktif: koneksi masuk lewat tailnet ditolak, termasuk SSH"
+    [ "$TSC_DNS" != true ] || info "DNS tailnet (accept-dns) aktif; setup memasang false: sudo tailscale set --accept-dns=false"
+    [ -z "$TSC_ROUTES" ] || info "Node mengiklankan route: $TSC_ROUTES (bukan dari setup; pastikan memang perlu)"
+    if grep -rqsE '"origin=Tailscale' /etc/apt/apt.conf.d/ || [ "$TSC_AU" = true ]; then
+        ok "Paket tailscale ikut update otomatis"
+    else
+        awas "Paket tailscale tidak ikut update otomatis (jalankan ulang setup.sh)"
+    fi
+    # Tailscale Serve/Services: aplikasi yang listen di 127.0.0.1 dan dibuka hanya
+    # lewat tailnet. Disengaja pemilik, jadi selalu INFO, tidak pernah AWAS.
+    serve=$($S timeout 20 tailscale serve get-config --all 2>/dev/null || true)
+    [ -n "$serve" ] || serve=$($S timeout 20 tailscale serve status --json 2>/dev/null || true)
+    serve_baris=$(python3 -c "$PY_SERVE" <<<"$serve" 2>/dev/null | grep -vE '^([[:space:]]*|version = .*)$' || true)
+    if [ -z "$serve_baris" ] || grep -qi 'no serve config' <<<"$serve_baris"; then
+        info "Tailscale Serve/Services: tidak ada konfigurasi"
+    else
+        info "Tailscale Serve/Services (hanya bisa dicapai lewat tailnet; aplikasi di 127.0.0.1 = OK):"
+        head -n 40 <<<"$serve_baris" | sed 's/^/          /'
+        [ "$(grep -c '' <<<"$serve_baris")" -le 40 ] || info "  ... (dipotong; lengkapnya: sudo tailscale serve status)"
+        bukan_lokal=$(grep -oE '[a-z+]+://[^ ]+' <<<"$serve_baris" | grep -vE '://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)' | sort -u | paste -sd' ' || true)
+        [ -z "$bukan_lokal" ] || info "  Backend bukan 127.0.0.1/localhost: $bukan_lokal (pastikan aplikasinya tidak listen ke internet, lihat 'Port yang terbuka ke luar')"
+    fi
+fi
+fi
+
 judul "Login 7 hari terakhir [root]"
 if [ $ROOT = 1 ]; then
     j=$($S journalctl -u ssh --since -7d --no-pager -o cat 2>/dev/null)
@@ -305,6 +452,13 @@ if [ $ROOT = 1 ]; then
     grep -oE 'Accepted publickey for \S+ from \S+ port [0-9]+ ssh2: \S+ \S+' <<<"$j" \
         | awk '{print $4, $6, $NF}' | sort | uniq -c | sed 's/^/          /'
     grep -q 'Accepted password' <<<"$j" && awas "Ada login dengan PASSWORD!" || ok "Tidak ada login dengan password"
+    if [ "$MODE" = tailscale ]; then
+        # Info, bukan AWAS: selama setup, login memang masih lewat port 22 publik.
+        luar=$(grep -oE 'Accepted \S+ for \S+ from \S+ port' <<<"$j" | awk '{print $6}' \
+            | while read -r a; do ip_tailnet "$a" || echo "$a"; done | sort | uniq -c | awk '{print $2 " (" $1 "x)"}' | paste -sd' ')
+        if [ -z "$luar" ]; then ok "Semua login sukses 7 hari terakhir lewat tailnet"
+        else info "Login sukses dari luar tailnet: $luar (wajar hanya selama setup, sebelum port publik ditutup)"; fi
+    fi
     # Dihitung per koneksi (IP + port klien): satu percobaan menulis beberapa
     # baris (mis. "Invalid user" lalu "Connection closed"). Uji login gagal dari
     # localhost (setup.sh langkah 9) tidak dihitung.

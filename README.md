@@ -4,6 +4,17 @@ Pengamanan awal untuk setiap VPS **Ubuntu/Debian baru** (atau habis reinstall)
 yang diserahkan provider dengan akses `root` + SSH key. Satu script interaktif,
 dijalankan sekali sebagai root sebelum VPS dipakai untuk proyek apa pun.
 
+Dua mode akses SSH, dipilih di awal (khusus VPS baru, tidak bisa diganti
+setelah setup):
+
+| Mode | SSH bisa dicapai dari | Firewall | fail2ban |
+|---|---|---|---|
+| `publik` (default) | internet, port pilihanmu | UFW: hanya port SSH (rate-limit) | ya |
+| `tailscale` | hanya tailnet (MagicDNS / IP `100.x`), lihat [Mode Tailscale](#7-mode-tailscale) | UFW: nol port masuk dari internet; di `tailscale0` hanya port SSH | tidak perlu |
+
+Tabel di bawah menjelaskan mode `publik`; mode `tailscale` sama kecuali baris
+SSH, Firewall, dan Brute-force.
+
 | Bagian | Hasil |
 |---|---|
 | User | user non-root pilihanmu (grup `sudo`), login hanya dengan SSH key |
@@ -34,6 +45,13 @@ atas setup versi lama di BeroHost Debian 13 (0 AWAS). Pemeriksaan
 `needrestart -b` di `cek-keamanan.sh` teruji di BeroHost Debian 13 dalam kondisi
 bersih; kondisi kernel/layanan yang tertunda baru diuji dengan output
 needrestart tiruan, dan belum diuji di Ubuntu.
+
+**Mode tailscale belum teruji di VPS sungguhan**: baru `bash -n`, `--dry-run`
+(port 22 dan port custom), dan pemeriksaan `cek-keamanan.sh` dengan output
+`ufw`/`tailscale` tiruan. Mode publik tidak berubah (dry-run dan audit identik
+dengan versi sebelumnya, kecuali pertanyaan mode dan file `/etc/security-vps/mode`).
+Tailscale Services + UFW: belum teruji (lihat
+[Akses aplikasi](#akses-aplikasi-opsional-di-luar-hardening)).
 
 Juga teruji (Hetzner, versi sebelumnya): uji login port baru yang gagal
 (port 22 tetap bisa dipakai, tidak terkunci), menjalankan ulang dari kondisi
@@ -104,10 +122,12 @@ bash /root/security-vps/setup.sh            # di sesi root VPS
 
 Nama user dan port SSH wajib diketik (tanpa default, Enter kosong ditanya
 ulang). Pertanyaan lain punya default; cukup tekan Enter untuk memakainya (di
-log ditandai `(default)`):
+log ditandai `(default)`). Perbedaan mode `tailscale`: lihat
+[bagian 7](#7-mode-tailscale).
 
 | Pertanyaan | Default |
 |---|---|
+| Mode akses SSH | `publik` (hanya ditanya di VPS baru; run ulang memakai mode yang tercatat) |
 | Nama user non-root | tidak ada, **wajib diketik** |
 | Port SSH | tidak ada, **wajib diketik** (1024-65535) |
 | Swap | `4G` (`0` = tanpa swap; tidak ditanya kalau swap sudah ada) |
@@ -240,7 +260,8 @@ last -n 10 -a                                          # kalau tidak ada: sudo a
 Perhatikan "Login 7 hari terakhir": semua login harus memakai key-mu, dari IP
 yang kamu kenali.
 
-`cek-keamanan.sh` memeriksa: root/password login mati (juga tidak ada `yes`
+`cek-keamanan.sh` memeriksa (mode publik; mode tailscale lihat
+[bagian 7](#7-mode-tailscale)): root/password login mati (juga tidak ada `yes`
 tersisa di file SSH lain), `AllowUsers` (atau `AllowGroups`), keepalive, izin key,
 sudo tanpa password hanya untuk root, aturan UFW (hanya port SSH), port 22
 tertutup, port yang terbuka ke luar, jail fail2ban aktif dengan port yang benar
@@ -271,3 +292,113 @@ sudo bash setup.sh        # opsional; jawab port yang SAMA, langkah yang beres d
 | `AWAS` sudo tanpa password (`NOPASSWD`) | Biasanya user bawaan cloud di `/etc/sudoers.d/90-cloud-init-users`. Hapus barisnya: `sudo visudo -f FILE`; user yang tidak dipakai: `sudo deluser --remove-home NAMA` (setelah login user-mu + sudo terbukti) |
 | Script berhenti di tengah | Baca baris `BERHENTI` dan log (`/root/security-vps-log/`), perbaiki, jalankan ulang |
 | `AWAS` perlu reboot / layanan masih memakai library lama | `sudo needrestart -r a` me-restart layanan yang aman di-restart; sisanya (mis. `dbus`, `systemd-logind`) dan kernel baru: `sudo reboot`, lalu jalankan `cek-keamanan.sh` lagi |
+| Mode tailscale: SSH lewat tailnet tidak bisa | Lihat [bagian 7](#7-mode-tailscale), "Kalau tailnet bermasalah" |
+
+## 7. Mode Tailscale
+
+SSH hanya bisa dicapai lewat tailnet: **nol port masuk dari internet**, termasuk
+UDP 41641 (koneksi langsung Tailscale tetap jalan lewat NAT traversal, atau
+lewat relay DERP). Di interface `tailscale0` UFW hanya mengizinkan port SSH.
+Khusus VPS baru; VPS yang sudah di-setup mode publik tetap mode publik.
+
+**Sebelum mulai**, selain [bagian 1](#1-sebelum-mulai):
+
+- PC/HP admin sudah terhubung ke tailnet.
+- Policy tailnet (admin console > Access controls) mengizinkan akunmu memasang
+  tag VPS. Script tidak mengubah policy; contoh (ganti `EMAIL-ANDA`):
+
+  ```json
+  "groups":    { "group:admin": ["EMAIL-ANDA"] },
+  "tagOwners": { "tag:server": ["group:admin"] },
+  "grants":    [{ "src": ["group:admin"], "dst": ["tag:server"], "ip": ["*"] }]
+  ```
+
+  Tidak ada grant dengan `src: tag:server`: VPS tidak bisa memulai koneksi ke
+  rumah, PC, atau HP, tapi tetap bisa di-SSH dari perangkat admin.
+
+**Perbedaan alur** dengan mode publik:
+
+| Langkah | Mode tailscale |
+|---|---|
+| 0 | Tanya tag (default `tag:server`, beberapa dipisah koma). Port SSH default **22** (tanpa pindah port; port 1024-65535 tetap boleh, lewat transisi dua tahap). Whitelist IP tidak ditanya |
+| 4b | Pasang Tailscale dari repo apt resminya (`pkgs.tailscale.com`, tanpa `curl \| sh`), `tailscale up --advertise-tags=TAG --accept-dns=false --ssh=false`: buka URL login yang tampil di browser. Auth key tidak dipakai/disimpan. Diperiksa: Running, tag sesuai, `tailscaled` aktif saat boot, key expiry mati (node ber-tag biasanya otomatis), Tailscale SSH mati, shields-up mati |
+| 5 | UFW: 22/tcp publik **sementara** (sesi setup masih lewat internet) + `allow in on tailscale0` untuk port SSH |
+| 7 | Uji login lewat tailnet: `ssh USER@NAMA-MAGICDNS-VPS`. Script memeriksa log bahwa login datang dari IP tailnet (`100.64.0.0/10` / `fd7a:115c:a1e0::/48`) |
+| 8 | Hapus aturan 22/tcp publik: tidak ada port masuk dari internet |
+| 9 | fail2ban dilewati otomatis |
+| 11 | Paket `tailscale` ikut update otomatis (`/etc/apt/apt.conf.d/52unattended-tailscale`) |
+
+Tidak dipakai, dengan sengaja: Tailscale SSH (`--ssh`, melewati sshd sehingga
+`AllowUsers`, key-only, dan log tidak berlaku), `ListenAddress 100.x` di sshd
+(saat boot sshd bisa start sebelum `tailscale0` punya IP, lalu gagal bind).
+
+**Verifikasi** dari PC yang terhubung ke tailnet (juga ditampilkan di akhir
+script):
+
+```bash
+tailscale ping NAMA-MAGICDNS-VPS          # atau IP 100.x VPS
+nmap -Pn -p 1-65535 NAMA-MAGICDNS-VPS
+ssh USER@IP-VPS                           # dari luar tailnet: harus timeout
+```
+
+- `tailscale ping`: `via DERP(...)` = lewat relay, `via IP:port` = langsung.
+  Keduanya normal (info).
+- `nmap`: yang diharapkan hanya port SSH. Port lain yang terbuka dicatat
+  sebagai info, bukan masalah keamanan: rantai netfilter `ts-input` milik
+  Tailscale bisa menerima lalu lintas tailnet sebelum UFW, dan aksesnya tetap
+  dibatasi policy tailnet (hanya `group:admin`).
+
+`cek-keamanan.sh` di mode ini memeriksa: tidak ada aturan UFW publik, di
+`tailscale0` hanya port SSH, socket `tailscaled` dikenali (bukan AWAS), node
+Running dengan tag yang benar, key expiry dan Tailscale SSH mati, paket
+`tailscale` ikut update otomatis. Login dari IP publik ditampilkan sebagai info
+(wajar selama setup). Konfigurasi Tailscale Serve/Services ditampilkan sebagai
+info (daftar service dan endpoint-nya), tidak pernah AWAS.
+
+### Akses aplikasi (opsional, di luar hardening)
+
+Script tidak memasang apa pun untuk ini; catatan untuk membuka aplikasi web
+hanya ke tailnet tanpa membuka port tambahan:
+
+- Aplikasi listen di `127.0.0.1` saja (tidak terlihat dari internet maupun
+  tailnet secara langsung).
+- Buka lewat Tailscale Services:
+
+  ```bash
+  sudo tailscale serve --service=svc:NAMA --https=443 127.0.0.1:PORT
+  ```
+
+- Host wajib ber-tag: sudah, dari langkah 4b.
+- Policy: kalau grant `group:admin` ke `"*"` (contoh di atas) sudah ada, coba
+  dulu tanpa grant tambahan. Kalau Service tidak bisa diakses, tambahkan:
+
+  ```json
+  { "src": ["group:admin"], "dst": ["svc:NAMA"], "ip": ["443"] }
+  ```
+
+- Opsional, supaya Service tidak perlu di-Approve manual di admin console:
+
+  ```json
+  "autoApprovers": { "services": { "svc:NAMA": ["tag:server"] } }
+  ```
+
+- UFW: belum diketahui apakah koneksi ke Service melewati UFW atau ditangani
+  langsung oleh `tailscaled`. Kalau Service tidak bisa dibuka, cek dulu dengan
+  menambah aturan **sementara**:
+
+  ```bash
+  sudo ufw allow in on tailscale0 to any port 443
+  ```
+
+  Selama aturan itu ada, `cek-keamanan.sh` menandai AWAS "selain port SSH di
+  tailscale0"; hapus lagi setelah diuji (`sudo ufw delete allow in on tailscale0
+  to any port 443`), atau biarkan kalau memang dibutuhkan dan catat hasilnya.
+
+**Kalau tailnet bermasalah** (tailscaled mati, akun Tailscale bermasalah), SSH
+tidak bisa dicapai. Lewat web console provider sebagai root:
+
+| Masalah | Penyelesaian |
+|---|---|
+| `tailscaled` mati / node logout | `systemctl restart tailscaled`, `tailscale status`; kalau perlu login ulang: `tailscale up --advertise-tags=tag:server --accept-dns=false --ssh=false` |
+| Butuh SSH publik sementara | `ufw limit PORT/tcp` (izinkan juga di firewall panel), perbaiki tailnet, lalu `ufw delete limit PORT/tcp` |
+| Ganti tag | `tailscale up --force-reauth --advertise-tags=TAG --accept-dns=false --ssh=false`, lalu ubah `TAGS=` di `/etc/security-vps/mode` |

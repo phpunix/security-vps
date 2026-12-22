@@ -27,6 +27,24 @@ sebagai root) dan audit `cek-keamanan.sh` (hanya membaca). Lihat `README.md`.
     dilewati saat port 22 tutup, langkah 10 hanya bertanya),
   - Ubuntu memakai socket activation (`daemon-reload` + restart `ssh.socket`),
     Debian `systemctl restart ssh`.
+- Dua mode (`/etc/security-vps/mode`; tanpa file = `publik`). Mode `publik`
+  tidak boleh berubah perilakunya karena perubahan untuk mode `tailscale`:
+  semua kode baru di balik `MODE=tailscale`, dan dry-run/audit mode publik
+  dibandingkan dengan versi sebelumnya. Mode hanya dipilih di VPS baru;
+  migrasi publik <-> tailscale tidak didukung.
+- Mode `tailscale`, pertahankan:
+  - nol port masuk publik: tidak membuka UDP 41641 dan tidak menjadikannya
+    opsi; di `tailscale0` hanya port SSH, tanpa opsi port tambahan,
+  - aturan 22/tcp publik hanya sementara selama setup dan dihapus (langkah 8)
+    setelah login lewat tailnet terbukti dari log dengan IP asal tailnet
+    (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`); uji itu hanya dilewati kalau
+    konfigurasi akhir sama persis dan port publik sudah tertutup (`TS_AKHIR`),
+  - port 22 = tanpa pindah port; port custom tetap lewat transisi dua tahap,
+  - tanpa Tailscale SSH (`--ssh=false`), tanpa `ListenAddress 100.x`, tanpa
+    menyimpan auth key, `--accept-dns=false`,
+  - `tailscaled` aktif saat boot dan key expiry mati diperiksa sebelum port
+    publik ditutup; fail2ban dilewati otomatis,
+  - policy tailnet milik pemilik: script hanya menampilkan contoh.
 - Uji perubahan dengan `bash -n` dan `--dry-run`; sebutkan apa yang belum diuji
   di VPS sungguhan (tabel "Teruji" di README).
 - Jangan mengubah firewall di panel provider atas nama pemilik.
@@ -37,9 +55,12 @@ sebagai root) dan audit `cek-keamanan.sh` (hanya membaca). Lihat `README.md`.
 - Komunikasi dalam bahasa Indonesia.
 - Git: jangan commit kecuali diminta, jangan push, jangan menambah remote.
 - Repo ini untuk publik (GitHub): jangan menulis data pemilik (IP, nama user,
-  port SSH asli, hostname) di file maupun pesan commit. Pakai placeholder
-  (`USER`, `PORT`, `IP-VPS`) di dokumen dan nilai contoh di template
-  (`namauser`, `2222`; nilainya selalu diganti `setup.sh`).
+  port SSH asli, hostname, email, nama tailnet, nama MagicDNS, IP Tailscale)
+  di file mana pun (termasuk README, CLAUDE.md, contoh) maupun pesan commit.
+  Pakai placeholder (`USER`, `PORT`, `IP-VPS`, `NAMA-MAGICDNS-VPS`,
+  `IP-TAILSCALE`, `EMAIL-ANDA`) di dokumen dan nilai contoh di template
+  (`namauser`, `2222`; nilainya selalu diganti `setup.sh`). Contoh policy
+  tailnet memakai `group:admin` dengan `EMAIL-ANDA`.
 - Pembuat commit selalu `phpunix <phpunix@users.noreply.github.com>`. Kalau
   identitas git belum diatur: `git -c user.name=phpunix -c
   user.email=phpunix@users.noreply.github.com commit ...`. Jangan pakai email

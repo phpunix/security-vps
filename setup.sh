@@ -6,9 +6,16 @@
 #   git clone https://github.com/phpunix/security-vps.git   # di sesi root VPS baru
 #   bash security-vps/setup.sh                              # sesi root JANGAN ditutup sampai selesai
 #
-# Nama user dan port SSH wajib diketik (tanpa default). Default lainnya (cukup
-# Enter): swap 4G, whitelist = IP yang sedang kamu pakai (terdeteksi otomatis
-# dari sesi SSH; tanpa whitelist kalau tidak terdeteksi), zona waktu Asia/Jakarta.
+# Dua mode akses SSH (dipilih di langkah 0, khusus VPS baru; tidak bisa diganti
+# setelah hardening terpasang):
+#   publik    (default) port SSH pilihanmu terbuka ke internet: UFW limit + fail2ban.
+#   tailscale SSH hanya lewat tailnet (tag default tag:server), nol port masuk
+#             dari internet, tanpa fail2ban. Port default 22 (tanpa pindah port).
+#
+# Mode publik: nama user dan port SSH wajib diketik (tanpa default). Default
+# lainnya (cukup Enter): swap 4G, whitelist = IP yang sedang kamu pakai
+# (terdeteksi otomatis dari sesi SSH; tanpa whitelist kalau tidak terdeteksi),
+# zona waktu Asia/Jakarta.
 #
 # Tiap aksi tampil berurutan: [>] judul, output perintah langsung, lalu status
 # [✓] BERHASIL / [✗] GAGAL + lama eksekusi. Semua juga direkam di
@@ -27,6 +34,10 @@ shopt -s lastpipe
 DRY=0; [ "${1:-}" = --dry-run ] && DRY=1
 REPO=$(cd "$(dirname "$0")" && pwd)
 SSHD_CONF=/etc/ssh/sshd_config.d/00-hardening.conf
+# Mode akses SSH VPS ini (publik/tailscale) + tag Tailscale; dibaca cek-keamanan.sh.
+# VPS yang di-setup sebelum ada mode (tanpa file ini) = publik.
+MODE_FILE=/etc/security-vps/mode
+MODE=publik TAGS=""
 RK=/root/.ssh/authorized_keys
 export DEBIAN_FRONTEND=noninteractive
 # needrestart (Ubuntu) bisa menunggu jawaban saat upgrade: restart layanan otomatis.
@@ -109,7 +120,8 @@ run() {
 # Ban dari aksi nftables juga memutus sesi yang sedang terbuka di port itu.
 # Bebaskan IP yang dipakai untuk setup ini kalau ikut ter-ban.
 bebaskan_ip_sendiri() {
-    [ $DRY = 0 ] && [ -n "${KLIEN:-}" ] || return 0
+    # Mode tailscale tanpa fail2ban.
+    [ $DRY = 0 ] && [ -n "${KLIEN:-}" ] && [ "$MODE" = publik ] || return 0
     local j daftar
     for j in sshd sshd-lambat recidive; do
         daftar=$(fail2ban-client status "$j" 2>/dev/null | sed -n 's/.*Banned IP list:\s*//p')
@@ -183,14 +195,24 @@ ketik_ya(){
         esac
     done
 }
-# terbukti_login USER PORT SEJAK: ada login USER dengan key sejak SEJAK yang
-# koneksinya MASIH TERBUKA ke PORT. Log sshd (LogLevel INFO) tidak mencatat port
-# server, jadi IP:port klien dari log dicocokkan dengan koneksi aktif di ss.
+# ip_tailnet IP: alamat Tailscale (100.64.0.0/10 atau fd7a:115c:a1e0::/48).
+ip_tailnet() {
+    local o2
+    if [[ $1 =~ ^100\.([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
+        o2=${BASH_REMATCH[1]}; [ "$o2" -ge 64 ] && [ "$o2" -le 127 ]; return
+    fi
+    [[ ${1,,} == fd7a:115c:a1e0:* ]]
+}
+# terbukti_login USER PORT SEJAK [tailnet]: ada login USER dengan key sejak SEJAK
+# yang koneksinya MASIH TERBUKA ke PORT. Log sshd (LogLevel INFO) tidak mencatat
+# port server, jadi IP:port klien dari log dicocokkan dengan koneksi aktif di ss.
+# "tailnet": login itu juga harus datang dari IP Tailscale (bukti jalur tailnet).
 terbukti_login() {
-    local u=$1 p=$2 sejak=$3 ip cp aktif
+    local u=$1 p=$2 sejak=$3 hanya_tailnet=${4:-} ip cp aktif
     aktif=$(ss -tnH state established "( sport = :$p )" | awk '{print $4}')
     while read -r ip cp; do
         [ -n "$cp" ] || continue
+        [ -z "$hanya_tailnet" ] || ip_tailnet "$ip" || continue
         [[ $ip == *:* ]] && ip="[$ip]"
         grep -qxF -- "$ip:$cp" <<<"$aktif" && return 0
     done < <(journalctl -u ssh --since "$sejak" --no-pager -o cat 2>/dev/null \
@@ -227,18 +249,19 @@ terbukti_sudo() {
     journalctl -t sudo --since "$2" --no-pager -o cat 2>/dev/null \
         | grep -E "^\s*$1 : .*USER=root ; COMMAND=(/usr)?/bin/true$" >/dev/null
 }
-# konfirmasi_login "pertanyaan" PORT SEJAK: jawaban YA saja tidak cukup; login
-# dan sudo harus terbukti dari log sistem. Kalau belum, tanya ulang.
+# konfirmasi_login "pertanyaan" PORT SEJAK [tailnet]: jawaban YA saja tidak cukup;
+# login dan sudo harus terbukti dari log sistem. Kalau belum, tanya ulang.
 konfirmasi_login() {
-    local p=$2 sejak=$3 kurang
+    local p=$2 sejak=$3 tn=${4:-} kurang dari=""
+    [ -z "$tn" ] || dari=" dari IP tailnet"
     while :; do
         ketik_ya "$1" || return 1
         [ $DRY = 0 ] || return 0
         kurang=""
-        terbukti_login "$USERNAME" "$p" "$sejak" || kurang+=" login $USERNAME dengan key di port $p yang masih terbuka;"
+        terbukti_login "$USERNAME" "$p" "$sejak" "$tn" || kurang+=" login $USERNAME dengan key$dari di port $p yang masih terbuka;"
         terbukti_sudo "$USERNAME" "$sejak" || kurang+=" 'sudo true' oleh $USERNAME;"
         if [ -z "$kurang" ]; then
-            ok "Terbukti dari log sistem: $USERNAME login dengan key di port $p dan sudo berhasil"; return 0
+            ok "Terbukti dari log sistem: $USERNAME login dengan key$dari di port $p dan sudo berhasil"; return 0
         fi
         awas "Belum terbukti dari log sistem:${kurang%;}."
         info "Login sebagai $USERNAME (bukan root), biarkan sesi uji itu TERBUKA, jalankan 'sudo true', lalu jawab lagi."
@@ -246,7 +269,47 @@ konfirmasi_login() {
 }
 # grep tanpa -q: dengan pipefail, -q bisa memicu SIGPIPE di sisi kiri pipa.
 dengar() { ss -tlnH | awk '{print $4}' | grep -E ":$1$" >/dev/null; }
-aturan22(){ ufw status 2>/dev/null | grep -E '^(22(/tcp)?|OpenSSH) ' >/dev/null; }
+# Aturan UFW port 22 yang terbuka ke internet. "22/tcp on tailscale0" (mode
+# tailscale, port 22) hanya bisa dicapai lewat tailnet, jadi tidak dihitung.
+aturan22(){ ufw status 2>/dev/null | grep -E '^(22(/tcp)?|OpenSSH) ' | grep -v ' on tailscale0 ' >/dev/null; }
+ufw_aktif(){ ufw status 2>/dev/null | grep -E '^Status: active' >/dev/null; }
+# ts_baca: status node Tailscale ke variabel TS_* (kosong kalau belum terpasang/
+# belum login). Dibaca dari JSON "tailscale status" dan "tailscale debug prefs".
+ts_baca() {
+    TS_STATE="" TS_TAGS="" TS_NAMA="" TS_IP="" TS_EXP="" TS_SSH="" TS_DNS="" TS_SHIELDS="" TS_ROUTES=""
+    if [ $DRY = 1 ]; then TS_NAMA=NAMA-MAGICDNS-VPS TS_IP=IP-TAILSCALE; return 0; fi
+    command -v tailscale >/dev/null && command -v python3 >/dev/null || return 0
+    local k v
+    while IFS='=' read -r k v; do
+        case $k in
+            TS_STATE|TS_TAGS|TS_NAMA|TS_IP|TS_EXP|TS_SSH|TS_DNS|TS_SHIELDS|TS_ROUTES) printf -v "$k" '%s' "$v";;
+        esac
+    done < <(python3 - <<'PY' 2>/dev/null
+import json, subprocess
+def j(*a):
+    try:
+        return json.loads(subprocess.run(a, capture_output=True, text=True, timeout=20).stdout or "{}")
+    except Exception:
+        return {}
+def b(x):
+    return "" if x is None else str(x).lower()
+st = j("tailscale", "status", "--json"); pr = j("tailscale", "debug", "prefs")
+s = st.get("Self") or {}
+ips = s.get("TailscaleIPs") or []
+print("TS_STATE=" + (st.get("BackendState") or ""))
+print("TS_TAGS=" + ",".join(sorted(s.get("Tags") or [])))
+print("TS_NAMA=" + (s.get("DNSName") or "").rstrip("."))
+print("TS_IP=" + next((i for i in ips if "." in i), ips[0] if ips else ""))
+print("TS_EXP=" + (s.get("KeyExpiry") or ""))
+print("TS_SSH=" + b(pr.get("RunSSH")))
+print("TS_DNS=" + b(pr.get("CorpDNS")))
+print("TS_SHIELDS=" + b(pr.get("ShieldsUp")))
+print("TS_ROUTES=" + " ".join(pr.get("AdvertiseRoutes") or []))
+PY
+)
+}
+# urut_tag "tag:b,tag:a" -> "tag:a,tag:b" (untuk membandingkan daftar tag).
+urut_tag() { tr ',' '\n' <<<"$1" | awk 'NF' | sort -u | paste -sd,; }
 # Di VPS baru unattended-upgrades/cloud-init sering sedang memakai apt di menit
 # pertama. Cek lock-nya langsung (lslocks, util-linux), bukan nama proses: proses
 # "unattended-upgrade-shutdown" selalu hidup dan namanya mirip pemakai apt.
@@ -418,14 +481,45 @@ fi
 [[ $IP =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]] \
     && awas "IP $IP adalah IP privat (NAT); di instruksi login, ganti dengan IP publik dari panel provider."
 
+# Mode akses SSH. Hanya bisa dipilih di VPS baru: belum ada $SSHD_CONF, atau
+# baru konfigurasi awal langkah 1 (baris "# AWAL (security-vps)", mis. run yang
+# berhenti untuk reboot setelah upgrade). Setelah itu mode tetap: migrasi
+# publik <-> tailscale tidak didukung (VPS publik yang sudah jalan tetap publik).
+MODE_LAMA=$(sed -n 's/^MODE=//p' "$MODE_FILE" 2>/dev/null || true)
+TAGS_LAMA=$(sed -n 's/^TAGS=//p' "$MODE_FILE" 2>/dev/null || true)
+if [ -f "$SSHD_CONF" ] && ! grep -q '^# AWAL (security-vps)' "$SSHD_CONF"; then
+    MODE=${MODE_LAMA:-publik}
+    info "Mode akses SSH: $MODE (dari setup sebelumnya; mengganti mode tidak didukung)"
+else
+    info "Mode akses SSH (khusus VPS baru, tidak bisa diganti setelah setup):"
+    info "  publik    - port SSH terbuka ke internet: UFW rate-limit + fail2ban"
+    info "  tailscale - SSH hanya lewat tailnet: nol port masuk dari internet, tanpa fail2ban"
+    while :; do
+        tanya MODE "Mode (publik/tailscale)" "${MODE_LAMA:-publik}"; MODE=${MODE,,}
+        case $MODE in publik|tailscale) break;; esac
+        awas "Mode '$MODE' tidak dikenal; ketik publik atau tailscale."
+    done
+fi
+[[ $MODE == publik || $MODE == tailscale ]] || gagal "Mode di $MODE_FILE tidak dikenal: $MODE"
+
 # Nilai default (Enter). Whitelist: IP sesi SSH yang menjalankan script,
 # terdeteksi otomatis oleh deteksi_sesi (SSH_CONNECTION, atau journal kalau
 # lewat sudo); tanpa whitelist kalau tidak terdeteksi (mis. web console).
-# Nama user dan port SSH sengaja tanpa default: wajib diketik pemilik.
-DEF_SWAP=4G DEF_ZONA=Asia/Jakarta DEF_WL=${KLIEN:--}
-info "Nama user dan port SSH wajib diketik. Nilai default lainnya (cukup tekan Enter):"
+# Mode publik: nama user dan port SSH sengaja tanpa default, wajib diketik.
+# Mode tailscale: port default 22 (SSH tidak terlihat dari internet, jadi
+# tidak perlu pindah port), tag default tag:server, tanpa whitelist.
+DEF_SWAP=4G DEF_ZONA=Asia/Jakarta DEF_WL=${KLIEN:--} DEF_TAGS=${TAGS_LAMA:-tag:server}
+if [ "$MODE" = tailscale ]; then
+    info "Nama user wajib diketik. Nilai default lainnya (cukup tekan Enter):"
+    info "  port SSH    22 (tanpa pindah port; hanya bisa dicapai lewat tailnet)"
+    info "  tag         $DEF_TAGS"
+else
+    info "Nama user dan port SSH wajib diketik. Nilai default lainnya (cukup tekan Enter):"
+fi
 info "  swap        $DEF_SWAP (tidak ditanya kalau swap sudah ada)"
-if [ -n "$KLIEN" ]; then
+if [ "$MODE" = tailscale ]; then
+    :
+elif [ -n "$KLIEN" ]; then
     info "  whitelist   $KLIEN (IP yang sedang kamu pakai, terdeteksi otomatis)"
 else
     info "  whitelist   tidak ada (IP-mu tidak terdeteksi)"
@@ -477,8 +571,22 @@ if [ -n "$LAIN" ]; then
     info "(AllowUsers); sesi yang sedang terbuka tidak terputus. Setelah itu masuk sebagai $USERNAME."
 fi
 
-tanya_wajib PORT "Port SSH baru, 1024-65535 (wajib diketik)"
-[[ $PORT =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] || gagal "Port tidak valid: $PORT"
+if [ "$MODE" = tailscale ]; then
+    # Default: port dari run sebelumnya, kalau tidak ada 22. Port lain tetap
+    # boleh; pindahnya lewat transisi dua tahap yang sama dengan mode publik.
+    DEF_PORT=$(sed -nE 's/^Port[[:space:]]+([0-9]+).*/\1/p' "$SSHD_CONF" 2>/dev/null | tail -1 || true)
+    tanya PORT "Port SSH (22 = tanpa pindah port; atau 1024-65535)" "${DEF_PORT:-22}"
+    [[ $PORT =~ ^[0-9]+$ ]] && { [ "$PORT" = 22 ] || { [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ]; }; } \
+        || gagal "Port tidak valid: $PORT"
+    tanya TAGS "Tag Tailscale untuk VPS ini (beberapa: pisahkan dengan koma)" "$DEF_TAGS"
+    TAGS=${TAGS// /}
+    [[ $TAGS =~ ^tag:[A-Za-z][A-Za-z0-9-]*(,tag:[A-Za-z][A-Za-z0-9-]*)*$ ]] \
+        || gagal "Tag tidak valid: $TAGS (contoh: tag:server atau tag:server,tag:web)"
+    TAGS=$(urut_tag "$TAGS")
+else
+    tanya_wajib PORT "Port SSH baru, 1024-65535 (wajib diketik)"
+    [[ $PORT =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] || gagal "Port tidak valid: $PORT"
+fi
 # Ganti port saat run ulang tidak didukung: transisi memakai port 22 sebagai
 # jalan kembali, padahal setelah setup selesai 22 sudah ditutup dan port lama
 # langsung berhenti listen. Tolak di sini, sebelum ada yang diubah.
@@ -491,7 +599,10 @@ fi
 # sebagai "systemd", dan tanpa root (dry-run) ss tidak menampilkan nama proses.
 port_ssh=$( { sshd -T 2>/dev/null | awk '$1 == "port" {print $2}'
               sed -nE 's/^Port[[:space:]]+([0-9]+).*/\1/p' "$SSHD_CONF" 2>/dev/null; } || true)
-if grep -qx -- "$PORT" <<<"$port_ssh"; then
+if [ "$PORT" = 22 ]; then
+    # Hanya mode tailscale. Port bawaan sshd (langkah 1 memastikan sshd listen di 22).
+    ok "Port 22: port SSH bawaan, tidak dipindah"
+elif grep -qx -- "$PORT" <<<"$port_ssh"; then
     ok "Port $PORT sudah dipakai SSH sendiri (run sebelumnya)"
 else
     lain=$(ss -tlnpH "( sport = :$PORT )" 2>/dev/null || true)
@@ -508,11 +619,15 @@ fi
 
 # Whitelist opsional: SFTP dari file manager (mis. Dolphin) membuka banyak
 # koneksi paralel dan kena "limit" UFW (6 koneksi baru / 30 detik).
-info "Whitelist IP: IP ini lolos dari rate-limit UFW dan tidak pernah di-ban fail2ban."
-info "  Hati-hati: IP VPN biasanya dipakai bersama banyak orang; mereka ikut lolos"
-info "  (login tetap wajib key). IP yang sedang kamu pakai (terdeteksi otomatis): ${KLIEN:-tidak terdeteksi}"
-tanya WL "IP yang di-whitelist (- = tidak ada)" "$DEF_WL"
-[ "$WL" = - ] && WL=""
+# Mode tailscale: tidak ada rate-limit maupun fail2ban, jadi tidak ditanya.
+WL=""
+if [ "$MODE" = publik ]; then
+    info "Whitelist IP: IP ini lolos dari rate-limit UFW dan tidak pernah di-ban fail2ban."
+    info "  Hati-hati: IP VPN biasanya dipakai bersama banyak orang; mereka ikut lolos"
+    info "  (login tetap wajib key). IP yang sedang kamu pakai (terdeteksi otomatis): ${KLIEN:-tidak terdeteksi}"
+    tanya WL "IP yang di-whitelist (- = tidak ada)" "$DEF_WL"
+    [ "$WL" = - ] && WL=""
+fi
 if [ -n "$WL" ]; then
     if [[ $WL =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
         for o in "${BASH_REMATCH[@]:1}"; do [ "$o" -le 255 ] || gagal "IP tidak valid: $WL"; done
@@ -579,12 +694,40 @@ fi
 
 echo
 SWAP_KET=$SWAP; [ $SWAP_ADA = 0 ] || SWAP_KET="sudah ada"
-info "Ringkasan: user $USERNAME, SSH port $PORT, swap $SWAP_KET, IP $IP, whitelist ${WL:-tidak ada}, zona waktu ${ZONA:-tidak diubah}"
+if [ "$MODE" = tailscale ]; then
+    info "Ringkasan: mode tailscale (tag $TAGS), user $USERNAME, SSH port $PORT (hanya lewat tailnet), swap $SWAP_KET, IP $IP, zona waktu ${ZONA:-tidak diubah}"
+else
+    info "Ringkasan: user $USERNAME, SSH port $PORT, swap $SWAP_KET, IP $IP, whitelist ${WL:-tidak ada}, zona waktu ${ZONA:-tidak diubah}"
+fi
 info "Sebelum lanjut, pastikan:"
 info " - $SESI_INI TETAP TERBUKA sampai script selesai"
-info " - firewall/security group di panel provider (kalau ada) mengizinkan TCP $PORT"
+if [ "$MODE" = tailscale ]; then
+    # Policy tailnet milik pemilik: script hanya menampilkan contoh, tidak mengubahnya.
+    info " - firewall panel provider (kalau ada) mengizinkan TCP 22 selama setup; setelah"
+    info "   selesai semua port masuk boleh ditutup (SSH lewat tailnet, bukan internet)"
+    info " - PC/HP admin sudah terhubung ke tailnet, dan policy tailnet (admin console >"
+    info "   Access controls) mengizinkan akunmu memasang tag ini. Contoh:"
+    tag_owners=$(tr ',' '\n' <<<"$TAGS" | sed 's/.*/"&": ["group:admin"]/' | paste -sd, | sed 's/,/, /g')
+    tag_dst=$(tr ',' '\n' <<<"$TAGS" | sed 's/.*/"&"/' | paste -sd, | sed 's/,/, /g')
+    info "     \"groups\":    { \"group:admin\": [\"EMAIL-ANDA\"] },"
+    info "     \"tagOwners\": { $tag_owners },"
+    info "     \"grants\":    [{ \"src\": [\"group:admin\"], \"dst\": [$tag_dst], \"ip\": [\"*\"] }]"
+    info "   Tanpa grant dengan src $TAGS: VPS tidak bisa memulai koneksi ke perangkat lain."
+else
+    info " - firewall/security group di panel provider (kalau ada) mengizinkan TCP $PORT"
+fi
 info " - kamu tahu cara membuka web console (VNC/serial) provider untuk keadaan darurat"
 yakin "Lanjut?" y || exit 0
+
+# Catat mode sekarang juga, supaya run ulang (mis. setelah reboot di langkah 1)
+# memakai mode yang sama, dan cek-keamanan.sh tahu apa yang harus diperiksa.
+ISI_MODE="# Dari security-vps setup.sh: mode akses SSH VPS ini (dibaca cek-keamanan.sh).
+MODE=$MODE
+TAGS=$TAGS"
+if [ "$(cat "$MODE_FILE" 2>/dev/null)" != "$ISI_MODE" ]; then
+    run "Buat ${MODE_FILE%/*}" install -d -m 755 "${MODE_FILE%/*}"
+    tulis "Catat mode akses SSH ($MODE)" "$MODE_FILE" 644 <<<"$ISI_MODE"
+fi
 
 # --- Konfigurasi & fungsi SSH (dipakai langkah 1, 6, 7, 8) -------------------
 # KONF_AWAL : port 22 tetap, tanpa password, root hanya dengan key. Dipasang di
@@ -604,6 +747,20 @@ KONF_AWAL=$(sed -e "s/^Port .*/# AWAL (security-vps): login password mati; root 
     -e "s/^PermitRootLogin .*/PermitRootLogin prohibit-password/" \
     -e "s/^AllowUsers .*/# AllowUsers $USERNAME dipasang mulai langkah 6./" "$REPO/files/00-hardening.conf")
 SSH_ADA=0; SSH_LAMA=""
+# Mode tailscale, setup sudah selesai di run sebelumnya: konfigurasi akhir
+# terpasang SAMA PERSIS dan port 22 publik sudah ditutup. Artinya login lewat
+# tailnet sudah terbukti (port publik hanya ditutup setelah itu), sehingga uji
+# login (langkah 3 & 7) dilewati dan port 22 publik TIDAK dibuka lagi. Isi
+# konfigurasi lain (versi lama/diubah tangan): port 22 publik dibuka sementara
+# dan uji login tailnet diulang, seperti transisi di mode publik.
+TS_AKHIR=0
+if [ "$MODE" = tailscale ] && [ $DRY = 0 ] && [ "$(cat "$SSHD_CONF" 2>/dev/null)" = "$KONF" ] \
+   && ufw_aktif && ! aturan22; then
+    TS_AKHIR=1
+fi
+# Instruksi login di mode tailscale (diisi langkah 4b): nama MagicDNS / IP Tailscale.
+TS_NAMA=NAMA-MAGICDNS-VPS TS_IP=IP-TAILSCALE
+P_OPT=""; [ "$PORT" = 22 ] || P_OPT="-p $PORT "
 
 kembalikan_ssh() {
     if [ $SSH_ADA = 1 ]; then tulis "Kembalikan konfigurasi SSH sebelumnya" "$SSHD_CONF" 644 <<<"$SSH_LAMA"
@@ -807,7 +964,9 @@ run "Home $H tidak bisa ditulis group/orang lain" chmod go-w "$H"
 
 # ---------------------------------------------------------------------------
 langkah "3. Uji login $USERNAME (masih port 22)"
-if dengar 22; then
+if [ "$MODE" = tailscale ] && { [ $TS_AKHIR = 1 ] || { [ $DRY = 0 ] && ufw_aktif && ! aturan22; }; }; then
+    info "Port 22 publik sudah ditutup (run sebelumnya); uji login dilakukan lewat tailnet"
+elif dengar 22; then
     SEJAK=$(date '+%F %T')
     info "Di PC, buka TERMINAL/SESI BARU ($SESI_INI tetap terbuka) sebagai $USERNAME, BUKAN root:"
     info "    ssh $USERNAME@$IP"
@@ -833,15 +992,100 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Hanya mode tailscale. Port publik belum diubah di sini: semuanya baru ditutup
+# di langkah 8, setelah login lewat tailnet terbukti di langkah 7.
+if [ "$MODE" = tailscale ]; then
+langkah "4b. Tailscale (gabung tailnet, tag $TAGS)"
+terpasang() { dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep 'ok installed' >/dev/null; }
+# python3: membaca status Tailscale (JSON); curl: mengunduh kunci repo.
+perlu=()
+for p in curl ca-certificates python3; do terpasang "$p" || perlu+=("$p"); done
+[ ${#perlu[@]} = 0 ] || CMD_LABEL="apt-get install ${perlu[*]}" run "Install ${perlu[*]}" "${APT[@]}" install "${perlu[@]}"
+# Paket resmi dari repo apt Tailscale (repo yang sama dengan yang dipasang
+# tailscale.com/install.sh), ditulis langsung: tidak ada script dari internet
+# yang dijalankan sebagai root, dan paketnya ikut update otomatis (langkah 11).
+TS_KEY=/usr/share/keyrings/tailscale-archive-keyring.gpg
+TS_LIST=/etc/apt/sources.list.d/tailscale.list
+TS_REPO="https://pkgs.tailscale.com/stable/$ID"
+if terpasang tailscale; then
+    ok "Tailscale sudah terpasang ($(tailscale version 2>/dev/null | head -1))"
+else
+    [ -n "${VERSION_CODENAME:-}" ] || gagal "VERSION_CODENAME tidak ada di /etc/os-release; repo Tailscale tidak bisa ditentukan"
+    run "Unduh kunci repo Tailscale ($ID $VERSION_CODENAME)" curl -fsSL -o "$TS_KEY" "$TS_REPO/$VERSION_CODENAME.noarmor.gpg" \
+        || gagal "Kunci repo Tailscale untuk $ID $VERSION_CODENAME tidak bisa diunduh (versi OS belum didukung Tailscale, atau tidak ada internet)."
+    run "Izin kunci repo 644" chmod 644 "$TS_KEY"
+    tulis "Repo apt Tailscale (stable)" "$TS_LIST" 644 <<EOF
+# Dari security-vps: paket resmi Tailscale (repo yang sama dengan tailscale.com/install.sh).
+deb [signed-by=$TS_KEY] $TS_REPO $VERSION_CODENAME main
+EOF
+    CMD_LABEL="apt-get update" run "Update daftar paket" "${APT[@]}" update
+    CMD_LABEL="apt-get install tailscale" run "Install tailscale" "${APT[@]}" install tailscale
+fi
+run "Aktifkan tailscaled saat boot" systemctl enable --now tailscaled
+ts_baca
+if [ $DRY = 0 ] && [ "$TS_STATE" = Running ]; then
+    [ "$TS_TAGS" = "$TAGS" ] || gagal "Node sudah tergabung di tailnet dengan tag '${TS_TAGS:-tanpa tag}', bukan $TAGS.
+    Mengganti tag butuh login ulang; jalankan sendiri:
+      tailscale up --force-reauth --advertise-tags=$TAGS --accept-dns=false --ssh=false
+    lalu jalankan ulang script."
+    ok "Node sudah tergabung di tailnet dengan tag $TAGS"
+else
+    info "Perintah berikut menampilkan URL login: buka di browser PC/HP, login dengan akun"
+    info "admin tailnet. Script menunggu sampai login selesai. Auth key tidak dipakai/disimpan."
+    info "Ditolak 'requested tags ... invalid or not permitted'? Tambahkan tagOwners untuk"
+    info "$TAGS di policy tailnet (contoh di langkah 0), lalu jalankan ulang script."
+    run -t "Gabung tailnet (tag $TAGS, tanpa Tailscale SSH, tanpa DNS tailnet)" \
+        tailscale up --advertise-tags="$TAGS" --accept-dns=false --ssh=false \
+        || gagal "Gabung tailnet gagal (lihat pesan di atas). Port SSH publik belum diubah; perbaiki lalu jalankan ulang."
+fi
+# Tailscale SSH melewati sshd (AllowUsers, key-only, log journal tidak berlaku)
+# dan di port 22 menyerobot koneksi tailnet ke sshd. DNS tailnet tidak perlu:
+# VPS terisolasi, dan /etc/resolv.conf tidak ditimpa. Hanya ke arah lebih ketat.
+run "Pastikan Tailscale SSH dan DNS tailnet mati" tailscale set --ssh=false --accept-dns=false
+ts_baca
+if [ $DRY = 0 ]; then
+    [ "$TS_STATE" = Running ] || gagal "Tailscale belum Running (status: ${TS_STATE:-tidak terbaca}); cek: tailscale status"
+    [ "$TS_TAGS" = "$TAGS" ] || gagal "Tag node '${TS_TAGS:-tanpa tag}', bukan $TAGS; cek: tailscale status --json"
+    [ "$TS_SHIELDS" != true ] || gagal "Tailscale shields-up aktif: semua koneksi masuk lewat tailnet ditolak, termasuk SSH. Matikan dulu: tailscale set --shields-up=false"
+    systemctl is-enabled -q tailscaled || gagal "tailscaled tidak aktif saat boot: setelah reboot SSH tidak bisa dicapai. Cek: systemctl enable tailscaled"
+    [ -z "$TS_ROUTES" ] || info "Node ini mengiklankan route: $TS_ROUTES (bukan dari script ini; pastikan memang perlu)"
+    # Key kedaluwarsa = VPS keluar dari tailnet = SSH tidak bisa dicapai (port
+    # publik sudah ditutup). Node ber-tag biasanya otomatis tanpa expiry.
+    while [ -n "$TS_EXP" ]; do
+        awas "Key node ini kedaluwarsa $TS_EXP. Setelah itu VPS keluar dari tailnet; SSH hanya lewat web console."
+        info "Nonaktifkan di admin console Tailscale: Machines > (VPS ini) > menu ... > Disable key expiry."
+        ketik_ya "Key expiry sudah dinonaktifkan?" || gagal "Key expiry belum dinonaktifkan; port publik belum diubah."
+        ts_baca
+    done
+    ok "Tailscale: Running, tag $TAGS, key expiry mati, Tailscale SSH mati, DNS tailnet mati"
+    [ -n "$TS_NAMA" ] || TS_NAMA=$TS_IP
+    info "Nama MagicDNS: $TS_NAMA, IP Tailscale: ${TS_IP:-?}"
+fi
+fi  # mode tailscale (langkah 4b)
+
+# ---------------------------------------------------------------------------
 langkah "5. Firewall UFW"
 run "Default tolak koneksi masuk" ufw default deny incoming
 run "Default izinkan koneksi keluar" ufw default allow outgoing
+if [ "$MODE" = tailscale ]; then
+    # Port 22 publik hanya sementara: sesi setup ini (dan uji langkah 3) masih
+    # lewat internet. Dihapus di langkah 8 setelah login tailnet terbukti; tidak
+    # dibuka lagi kalau setup sudah selesai (TS_AKHIR).
+    if dengar 22 && [ $TS_AKHIR = 0 ]; then
+        run "Buka sementara 22/tcp publik (rate-limit, untuk sesi setup)" ufw limit 22/tcp comment 'SSH publik sementara - dihapus di langkah 8'
+    fi
+    # Di tailscale0 HANYA port SSH. UDP 41641 (koneksi langsung Tailscale) sengaja
+    # tidak dibuka: tanpa itu koneksi lewat NAT traversal atau relay DERP.
+    run "Izinkan SSH $PORT/tcp hanya lewat tailscale0" \
+        ufw allow in on tailscale0 to any port "$PORT" proto tcp comment 'SSH via Tailscale'
+else
 # Port 22 dibuka sementara supaya sesi yang ada tidak putus; tidak ditambahkan
 # lagi kalau SSH sudah pindah (run ulang setelah langkah 8).
 if dengar 22; then
     run "Buka sementara 22/tcp (rate-limit)" ufw limit 22/tcp comment 'SSH lama - dihapus di langkah 8'
 fi
 run "Buka $PORT/tcp (rate-limit)" ufw limit "$PORT/tcp" comment 'SSH'
+fi  # mode
 if [ -n "$WL" ]; then
     # prepend: di atas aturan limit (v4 atau v6), jadi koneksi dari IP ini tidak dihitung.
     run "Whitelist $WL di port $PORT (tanpa rate-limit)" \
@@ -895,7 +1139,11 @@ kernel.kptr_restrict = 1'
 fi
 
 # ---------------------------------------------------------------------------
-langkah "6. Hardening SSH + buka port $PORT (port 22 tetap aktif sementara)"
+if [ "$MODE" = tailscale ] && [ "$PORT" = 22 ]; then
+    langkah "6. Hardening SSH (port 22 tetap; publik ditutup di langkah 8)"
+else
+    langkah "6. Hardening SSH + buka port $PORT (port 22 tetap aktif sementara)"
+fi
 # Port di rentang port acak koneksi keluar (biasanya 32768-60999) bisa
 # keduluan dipakai koneksi keluar: pesan dulu. Satu file bersama untuk semua port.
 read -r LO HI </proc/sys/net/ipv4/ip_local_port_range
@@ -968,7 +1216,12 @@ fi
 # + uji login langkah 7, karena langkah 3 dan 7 dilewati kalau port 22 sudah
 # tutup, dan langkah 10 hanya bertanya. sshd sempat listen di 22, tapi tanpa
 # aturan UFW 22 port itu tidak terbuka ke luar.
-if [ $DRY = 0 ] && [ "$(cat "$SSHD_CONF" 2>/dev/null)" = "$KONF" ] && ! aturan22; then
+# Mode tailscale dengan port 22: tidak ada pindah port, jadi langsung
+# konfigurasi akhir. Jalan kembali selama setup adalah port 22 PUBLIK (aturan
+# UFW langkah 5), yang baru ditutup di langkah 8 setelah login tailnet terbukti.
+if [ "$MODE" = tailscale ] && [ "$PORT" = 22 ]; then
+    pasang_ssh "Pasang konfigurasi SSH akhir (Port 22, tanpa pindah port)" "$KONF" 22
+elif [ $DRY = 0 ] && [ "$(cat "$SSHD_CONF" 2>/dev/null)" = "$KONF" ] && ! aturan22; then
     ok "Konfigurasi SSH akhir (hanya port $PORT) sudah terpasang di run sebelumnya"
     pasang_ssh "Pasang konfigurasi SSH akhir (hanya Port $PORT)" "$KONF" "$PORT"
 else
@@ -983,24 +1236,47 @@ pastikan_allowusers
 tampil_ssh
 
 # ---------------------------------------------------------------------------
-langkah "7. Uji login lewat port $PORT"
-if [ $DRY = 0 ] && ! aturan22 && ! dengar 22; then
+if [ "$MODE" = tailscale ]; then
+    langkah "7. Uji login lewat tailnet (port $PORT)"
+else
+    langkah "7. Uji login lewat port $PORT"
+fi
+if [ "$MODE" = tailscale ] && [ $TS_AKHIR = 1 ]; then
+    ok "Setup mode tailscale sudah selesai di run sebelumnya (login tailnet terbukti, port publik tertutup); uji login dilewati"
+elif [ "$MODE" = publik ] && [ $DRY = 0 ] && ! aturan22 && ! dengar 22; then
     ok "Port 22 sudah ditutup di run sebelumnya; uji login dilewati"
 else
     SEJAK=$(date '+%F %T')
-    info "Di PC, buka SESI BARU lagi ($SESI_INI tetap terbuka):"
-    info "    ssh -p $PORT $USERNAME@$IP     # harus BERHASIL, lalu: sudo true && echo SUDO OK"
-    info "    ssh -p $PORT root@$IP          # harus DITOLAK (Permission denied) - cukup SEKALI:"
-    info "      tiap percobaan root dihitung kegagalan oleh fail2ban (5 = IP-mu ke-ban 1 jam)."
-    info "Biarkan sesi $USERNAME itu terbuka sampai kamu menjawab: script memeriksanya di log sistem."
-    info "Kalau gagal konek: cek firewall panel provider untuk TCP $PORT."
-    if ! konfirmasi_login "Login $USERNAME lewat port $PORT DAN sudo berhasil?" "$PORT" "$SEJAK"; then
+    if [ "$MODE" = tailscale ]; then
+        # Bukti wajib dari IP tailnet: hanya jalur itu yang tersisa setelah langkah 8.
+        UJI_TN=tailnet
+        SEBAB="mis. PC belum terhubung tailnet, atau policy tailnet belum mengizinkan perangkatmu ke $TAGS"
+        info "Di PC/HP yang terhubung ke tailnet, buka SESI BARU ($SESI_INI tetap terbuka):"
+        info "    ssh ${P_OPT}$USERNAME@$TS_NAMA     # harus BERHASIL, lalu: sudo true && echo SUDO OK"
+        info "    (atau dengan IP Tailscale: ssh ${P_OPT}$USERNAME@$TS_IP)"
+        info "    ssh ${P_OPT}root@$TS_NAMA          # harus DITOLAK (Permission denied) - cukup sekali"
+        info "Login harus lewat tailnet: script memeriksa IP asal (100.x / fd7a:115c:a1e0:...) di log sistem."
+        info "Biarkan sesi $USERNAME itu terbuka sampai kamu menjawab."
+        info "Kalau gagal konek: cek 'tailscale status' di PC dan policy tailnet (grant ke $TAGS)."
+        TANYA_UJI="Login $USERNAME lewat tailnet (port $PORT) DAN sudo berhasil?"
+    else
+        UJI_TN=""
+        SEBAB="mis. firewall panel untuk TCP $PORT"
+        info "Di PC, buka SESI BARU lagi ($SESI_INI tetap terbuka):"
+        info "    ssh -p $PORT $USERNAME@$IP     # harus BERHASIL, lalu: sudo true && echo SUDO OK"
+        info "    ssh -p $PORT root@$IP          # harus DITOLAK (Permission denied) - cukup SEKALI:"
+        info "      tiap percobaan root dihitung kegagalan oleh fail2ban (5 = IP-mu ke-ban 1 jam)."
+        info "Biarkan sesi $USERNAME itu terbuka sampai kamu menjawab: script memeriksanya di log sistem."
+        info "Kalau gagal konek: cek firewall panel provider untuk TCP $PORT."
+        TANYA_UJI="Login $USERNAME lewat port $PORT DAN sudo berhasil?"
+    fi
+    if ! konfirmasi_login "$TANYA_UJI" "$PORT" "$SEJAK" "$UJI_TN"; then
         # Klaim "port 22 masih bisa dipakai" diverifikasi dulu, bukan diasumsikan.
         if [ $DRY = 1 ] || { dengar 22 && aturan22; }; then
             info "Port 22 TETAP terbuka: sshd masih listen di 22 dan aturan UFW 22 masih ada."
             info "Login $USERNAME lewat port 22 tetap bisa (login root sudah mati):"
             info "    ssh $USERNAME@$IP"
-            gagal "Uji login port $PORT belum berhasil. Perbaiki penyebabnya (mis. firewall panel untuk TCP $PORT), lalu jalankan ulang script."
+            gagal "Uji login port $PORT belum berhasil. Perbaiki penyebabnya ($SEBAB), lalu jalankan ulang script."
         fi
         awas "PERHATIAN: port 22 TIDAK bisa dipakai (sshd tidak listen di 22 atau aturan UFW 22 hilang)."
         awas "JANGAN tutup $SESI_INI."
@@ -1025,10 +1301,15 @@ else
     fi
 
     # -----------------------------------------------------------------------
-    langkah "8. Pindah penuh ke port $PORT dan tutup port 22"
+    if [ "$MODE" = tailscale ]; then
+        langkah "8. Tutup port 22 publik (SSH hanya lewat tailnet)"
+    else
+        langkah "8. Pindah penuh ke port $PORT dan tutup port 22"
+    fi
     pasang_ssh "Pasang konfigurasi SSH akhir (hanya Port $PORT)" "$KONF" "$PORT"
     pastikan_allowusers
-    if [ $DRY = 0 ] && ! tunggu "Tunggu sshd berhenti listen di port 22" 10 tidak_dengar 22; then
+    # Mode tailscale port 22: sshd tetap di 22; yang ditutup hanya aturan UFW publiknya.
+    if [ $DRY = 0 ] && [ "$PORT" != 22 ] && ! tunggu "Tunggu sshd berhenti listen di port 22" 10 tidak_dengar 22; then
         awas "Port 22 masih listen. Ada 'Port 22' lain di konfigurasi (aturan UFW 22 tetap dihapus):"
         grep -rnE '^\s*Port\s' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ | sed 's/^/      │ /' || true
     fi
@@ -1037,12 +1318,16 @@ else
         run "Hapus aturan 22/tcp" ufw delete limit 22/tcp
     fi
     if aturan22; then awas "Masih ada aturan port 22/OpenSSH lain; hapus manual: ufw status numbered, ufw delete N"
+    elif [ "$MODE" = tailscale ]; then ok "Tidak ada aturan port 22 publik tersisa; SSH hanya lewat tailscale0"
     else ok "Tidak ada aturan port 22 tersisa"; fi
     run "Status UFW" ufw status verbose
 fi
 
 # ---------------------------------------------------------------------------
 langkah "9. fail2ban"
+if [ "$MODE" = tailscale ]; then
+    info "Dilewati otomatis: mode tailscale tidak punya port SSH publik yang bisa diserang bot."
+else
 run "Buat /etc/fail2ban/jail.d" install -d -m 755 /etc/fail2ban/jail.d
 sed "s/^\(port *= *\)[0-9]*/\1$PORT/" "$REPO/files/jail.local" \
     | tulis "Pasang jail.local (port $PORT)" /etc/fail2ban/jail.local 644
@@ -1116,13 +1401,15 @@ if [ $DRY = 0 ]; then
     update otomatis, verifikasi akhir) BELUM dijalankan; jalankan ulang script setelah diperbaiki."
     done
 fi
+fi  # mode publik (fail2ban)
 
 # ---------------------------------------------------------------------------
 langkah "10. Nonaktifkan key root"
 if [ $RK_ADA = 1 ]; then
     info "Login root via SSH sudah ditolak; key root dinonaktifkan sebagai lapisan cadangan."
     info "Setelah ini jalan darurat hanya web console provider (password root)."
-    if ketik_ya "Login $USERNAME + sudo lewat port $PORT sudah terbukti berhasil?"; then
+    JALUR="port $PORT"; [ "$MODE" = publik ] || JALUR="tailnet (port $PORT)"
+    if ketik_ya "Login $USERNAME + sudo lewat $JALUR sudah terbukti berhasil?"; then
         run "Nonaktifkan key root" mv "$RK" "$RK.disabled-$(date +%Y%m%d)"
     else
         awas "Dilewati; jalankan ulang script nanti untuk langkah ini"
@@ -1166,6 +1453,21 @@ EOF
         tulis "needrestart: restart layanan otomatis setelah update" "$NR_CONF" 644 <<<"$ISI_NR"
     fi
 fi
+# Mode tailscale: paket tailscale dari repo-nya sendiri (Origin "Tailscale") ikut
+# update otomatis; tanpa ini hanya paket distro yang di-update. Postinst paket
+# me-restart tailscaled sendiri.
+if [ "$MODE" = tailscale ]; then
+    UU_TS=/etc/apt/apt.conf.d/52unattended-tailscale
+    ISI_UU_TS='// Dari security-vps: update otomatis paket tailscale dari repo resminya.
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Tailscale";
+};'
+    if [ "$(cat "$UU_TS" 2>/dev/null)" = "$ISI_UU_TS" ]; then
+        ok "tailscale ikut update otomatis ($UU_TS)"
+    else
+        tulis "tailscale ikut update otomatis (unattended-upgrades)" "$UU_TS" 644 <<<"$ISI_UU_TS"
+    fi
+fi
 
 # ---------------------------------------------------------------------------
 langkah "12. Verifikasi akhir"
@@ -1205,11 +1507,13 @@ echo
 # ditawarkan; tanpa itu ssh mencoba semua key di agent, dan terlalu banyak key
 # berakhir "Too many authentication failures" (dihitung fail2ban).
 KEY_PC='~/.ssh/id_ed25519'
-ok "Selesai. Mulai sekarang login: ssh -p $PORT -i $KEY_PC -o IdentitiesOnly=yes $USERNAME@$IP"
+# Mode tailscale: alamatnya nama MagicDNS (atau IP Tailscale), bukan IP publik.
+HOST_LOGIN=$IP; [ "$MODE" = publik ] || HOST_LOGIN=$TS_NAMA
+ok "Selesai. Mulai sekarang login: ssh ${P_OPT}-i $KEY_PC -o IdentitiesOnly=yes $USERNAME@$HOST_LOGIN"
 info "Log lengkap: $LOG"
 info "${SESI_INI^} boleh ditutup. Contoh ~/.ssh/config di PC (nama Host bebas, lalu cukup: ssh nama-vps-bebas):"
 info "    Host nama-vps-bebas"
-info "        HostName $IP"
+info "        HostName $HOST_LOGIN"
 info "        User $USERNAME"
 info "        Port $PORT"
 info "        IdentityFile $KEY_PC"
@@ -1220,6 +1524,20 @@ info "Ganti $KEY_PC dengan path key privat di PC-mu kalau namanya lain (mis. ~/.
 # menyambung ulang otomatis cepat mencapai maxretry fail2ban: IP-mu ke-ban, dan
 # recidive memblokir semua port, termasuk login $USERNAME.
 DITOLAK=root${LAIN// /, }
+if [ "$MODE" = tailscale ]; then
+    info "Hapus atau ubah sesi tersimpan di klien SSH/SFTP-mu yang masih memakai IP publik"
+    info "atau user $DITOLAK: IP publik sudah tidak menerima SSH, dan user itu ditolak."
+    info "Firewall panel provider (kalau ada): semua port masuk boleh ditutup, termasuk 22."
+    info "Verifikasi dari PC yang terhubung ke tailnet:"
+    info "    tailscale ping $HOST_LOGIN"
+    info "      'via DERP(...)' = lewat relay, 'via IP:port' = langsung; keduanya normal (info)."
+    info "    nmap -Pn -p 1-65535 $HOST_LOGIN"
+    info "      Yang diharapkan hanya $PORT/tcp. Port lain yang terbuka dicatat sebagai info:"
+    info "      rantai ts-input Tailscale bisa menerima lalu lintas tailnet sebelum UFW, dan"
+    info "      aksesnya tetap dibatasi policy tailnet (hanya group:admin)."
+    info "    Dari luar tailnet: ssh ${P_OPT}$USERNAME@$IP harus timeout (tidak ada port publik)."
+else
 info "Hapus atau ubah sesi tersimpan di klien SSH/SFTP-mu (MobaXterm, Dolphin, VS Code, rsync)"
 info "yang masih memakai user $DITOLAK: tiap percobaannya dihitung login gagal oleh"
 info "fail2ban dan bisa membuat IP-mu ke-ban."
+fi
