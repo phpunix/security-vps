@@ -46,12 +46,18 @@ atas setup versi lama di BeroHost Debian 13 (0 AWAS). Pemeriksaan
 bersih; kondisi kernel/layanan yang tertunda baru diuji dengan output
 needrestart tiruan, dan belum diuji di Ubuntu.
 
-**Mode tailscale belum teruji di VPS sungguhan**: baru `bash -n`, `--dry-run`
-(port 22 dan port custom), dan pemeriksaan `cek-keamanan.sh` dengan output
-`ufw`/`tailscale` tiruan. Mode publik tidak berubah (dry-run dan audit identik
-dengan versi sebelumnya, kecuali pertanyaan mode dan file `/etc/security-vps/mode`).
-Tailscale Services + UFW: belum teruji (lihat
-[Akses aplikasi](#akses-aplikasi-opsional-di-luar-hardening)).
+**Mode tailscale** (port 22, `tag:server`) teruji dari awal di UpCloud Ubuntu
+24.04 (Tailscale 1.106): 0 AWAS, juga setelah reboot (login lewat tailnet
+langsung bisa). Node ber-tag otomatis tanpa key expiry. Dari luar tailnet SSH
+ke IP publik timeout. `tailscale ping` tersambung langsung (bukan DERP) walau
+UDP 41641 tidak dibuka. `nmap` dari tailnet: hanya port SSH dan peerapi
+`tailscaled` (port acak di IP Tailscale) yang terbuka, port lain *closed*
+(bukan *filtered*): UFW tidak menyaring lalu lintas tailnet, pembatasnya policy
+tailnet (lihat [bagian 7](#7-mode-tailscale)). Belum diuji: mode tailscale di
+Debian 13 dan Ubuntu 26.04, port custom, dan Tailscale Services (lihat
+[Akses aplikasi](#akses-aplikasi-opsional-di-luar-hardening)). Mode publik
+tidak berubah (dry-run dan audit identik dengan versi sebelumnya, kecuali
+pertanyaan mode dan file `/etc/security-vps/mode`).
 
 Juga teruji (Hetzner, versi sebelumnya): uji login port baru yang gagal
 (port 22 tetap bisa dipakai, tidak terkunci), menjalankan ulang dari kondisi
@@ -343,10 +349,15 @@ ssh USER@IP-VPS                           # dari luar tailnet: harus timeout
 
 - `tailscale ping`: `via DERP(...)` = lewat relay, `via IP:port` = langsung.
   Keduanya normal (info).
-- `nmap`: yang diharapkan hanya port SSH. Port lain yang terbuka dicatat
-  sebagai info, bukan masalah keamanan: rantai netfilter `ts-input` milik
-  Tailscale bisa menerima lalu lintas tailnet sebelum UFW, dan aksesnya tetap
-  dibatasi policy tailnet (hanya `group:admin`).
+- `nmap`: yang terbuka port SSH dan satu port acak milik `tailscaled`
+  (*peerapi*, listen di IP Tailscale saja; cek: `sudo ss -tlnp | grep PORT`).
+  Port lain *closed*, bukan *filtered*: rantai netfilter `ts-input` milik
+  Tailscale menerima lalu lintas `tailscale0` sebelum UFW, jadi **aturan UFW
+  tidak menyaring lalu lintas tailnet**; pembatasnya policy tailnet (hanya
+  `group:admin`). Dari internet tetap diblokir UFW. Akibatnya aplikasi yang
+  listen di `0.0.0.0` bisa dicapai perangkat admin di tailnet: tetap pakai
+  `127.0.0.1` (lihat Akses aplikasi). Port lain yang terbuka dicatat sebagai
+  info, bukan masalah keamanan.
 
 `cek-keamanan.sh` di mode ini memeriksa: tidak ada aturan UFW publik, di
 `tailscale0` hanya port SSH, socket `tailscaled` dikenali (bukan AWAS), node
@@ -382,9 +393,10 @@ hanya ke tailnet tanpa membuka port tambahan:
   "autoApprovers": { "services": { "svc:NAMA": ["tag:server"] } }
   ```
 
-- UFW: belum diketahui apakah koneksi ke Service melewati UFW atau ditangani
-  langsung oleh `tailscaled`. Kalau Service tidak bisa dibuka, cek dulu dengan
-  menambah aturan **sementara**:
+- UFW: kemungkinan tidak perlu diubah, karena lalu lintas tailnet tidak
+  disaring UFW (lihat hasil `nmap` di atas); Tailscale Services sendiri belum
+  teruji. Kalau Service tidak bisa dibuka, cek dulu dengan menambah aturan
+  **sementara**:
 
   ```bash
   sudo ufw allow in on tailscale0 to any port 443

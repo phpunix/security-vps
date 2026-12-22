@@ -1075,7 +1075,10 @@ if [ "$MODE" = tailscale ]; then
         run "Buka sementara 22/tcp publik (rate-limit, untuk sesi setup)" ufw limit 22/tcp comment 'SSH publik sementara - dihapus di langkah 8'
     fi
     # Di tailscale0 HANYA port SSH. UDP 41641 (koneksi langsung Tailscale) sengaja
-    # tidak dibuka: tanpa itu koneksi lewat NAT traversal atau relay DERP.
+    # tidak dibuka: tanpa itu koneksi lewat NAT traversal (teruji tetap langsung)
+    # atau relay DERP. Catatan: rantai ts-input Tailscale menerima lalu lintas
+    # tailscale0 sebelum UFW, jadi aturan ini tidak menyaring tailnet; pembatas
+    # tailnet adalah policy-nya. Yang dijamin UFW: nol port masuk dari internet.
     run "Izinkan SSH $PORT/tcp hanya lewat tailscale0" \
         ufw allow in on tailscale0 to any port "$PORT" proto tcp comment 'SSH via Tailscale'
 else
@@ -1532,9 +1535,10 @@ if [ "$MODE" = tailscale ]; then
     info "    tailscale ping $HOST_LOGIN"
     info "      'via DERP(...)' = lewat relay, 'via IP:port' = langsung; keduanya normal (info)."
     info "    nmap -Pn -p 1-65535 $HOST_LOGIN"
-    info "      Yang diharapkan hanya $PORT/tcp. Port lain yang terbuka dicatat sebagai info:"
-    info "      rantai ts-input Tailscale bisa menerima lalu lintas tailnet sebelum UFW, dan"
-    info "      aksesnya tetap dibatasi policy tailnet (hanya group:admin)."
+    info "      Yang terbuka: $PORT/tcp dan satu port acak milik tailscaled (peerapi; cek:"
+    info "      sudo ss -tlnp | grep PORT). Port lain 'closed' (bukan 'filtered'): rantai"
+    info "      ts-input Tailscale menerima lalu lintas tailnet sebelum UFW; pembatasnya"
+    info "      policy tailnet (hanya group:admin). Port lain yang terbuka = info."
     info "    Dari luar tailnet: ssh ${P_OPT}$USERNAME@$IP harus timeout (tidak ada port publik)."
 else
 info "Hapus atau ubah sesi tersimpan di klien SSH/SFTP-mu (MobaXterm, Dolphin, VS Code, rsync)"

@@ -183,7 +183,10 @@ if [ $ROOT = 1 ]; then
         info "Perbaiki (setelah login lewat tailnet terbukti): sudo ufw status numbered, sudo ufw delete N"
     fi
     ts_lain=$(grep ' on tailscale0 ' <<<"$aturan" | awk -v p="$PORT_SSH/tcp" '$1 != p' || true)
-    if [ -z "$ts_lain" ]; then ok "Di tailscale0 hanya port SSH $PORT_SSH yang diizinkan"
+    # Catatan: lalu lintas tailnet diterima rantai ts-input Tailscale sebelum UFW
+    # (teruji: nmap dari tailnet melihat port lain "closed", bukan "filtered").
+    # Aturan ini tetap diperiksa sebagai niat konfigurasi; pembatasnya policy tailnet.
+    if [ -z "$ts_lain" ]; then ok "Aturan UFW tailscale0 hanya port SSH $PORT_SSH (lalu lintas tailnet tetap diterima ts-input Tailscale; pembatasnya policy tailnet)"
     else
         awas "UFW mengizinkan selain port SSH di tailscale0 (mode tailscale: hanya port SSH):"
         sed 's/^/          /' <<<"$ts_lain"

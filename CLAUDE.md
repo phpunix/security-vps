@@ -34,7 +34,9 @@ sebagai root) dan audit `cek-keamanan.sh` (hanya membaca). Lihat `README.md`.
   migrasi publik <-> tailscale tidak didukung.
 - Mode `tailscale`, pertahankan:
   - nol port masuk publik: tidak membuka UDP 41641 dan tidak menjadikannya
-    opsi; di `tailscale0` hanya port SSH, tanpa opsi port tambahan,
+    opsi; di `tailscale0` hanya port SSH, tanpa opsi port tambahan (teruji:
+    rantai `ts-input` Tailscale menerima lalu lintas tailnet sebelum UFW, jadi
+    pembatas tailnet adalah policy-nya; yang dijamin UFW adalah internet),
   - aturan 22/tcp publik hanya sementara selama setup dan dihapus (langkah 8)
     setelah login lewat tailnet terbukti dari log dengan IP asal tailnet
     (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`); uji itu hanya dilewati kalau
