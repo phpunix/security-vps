@@ -920,6 +920,11 @@ fi
 # Status "P" = punya password yang bisa dipakai; tanpa itu sudo tidak jalan.
 if [ "$(passwd -S "$USERNAME" 2>/dev/null | awk '{print $2}' || true)" != P ]; then
     info "Isi password $USERNAME: dipakai untuk sudo, BUKAN untuk login SSH"
+    # Sebagian image (mis. Vultr Debian 13) memasang pam_pwquality dengan
+    # enforce_for_root: password berbasis kata kamus ditolak walau oleh root.
+    if grep -qsE '^[^#]*pam_(pwquality|cracklib)\.so' /etc/pam.d/common-password; then
+        info "Image ini memeriksa kekuatan password (pam_pwquality/cracklib): password berbasis kata kamus ditolak; pakai passphrase beberapa kata acak atau dari password manager"
+    fi
     until run -t "Password $USERNAME" passwd "$USERNAME"; do awas "Coba lagi"; done
 fi
 run "Masukkan $USERNAME ke grup sudo" usermod -aG sudo "$USERNAME"
@@ -1204,7 +1209,18 @@ ssh_pwauth: false'
         case $pw in
             False) ok "Nilai gabungan cloud-init: ssh_pwauth false";;
             "")    info "Nilai gabungan ssh_pwauth cloud-init tidak bisa dibaca; cek: grep -rn ssh_pwauth /etc/cloud/";;
-            *)     awas "Nilai gabungan ssh_pwauth cloud-init: $pw (file lain di /etc/cloud/cloud.cfg.d menimpa $CLOUD_PW)";;
+            *)     # Vendor-data/user-data provider (mis. Vultr) mengalahkan /etc/cloud:
+                   # tidak bisa ditimpa tanpa merusak data provider. sshd tetap "no"
+                   # karena $SSHD_CONF dibaca lebih dulu; cek-keamanan.sh menandai
+                   # 50-cloud-init.conf kalau ditulis "yes" lagi.
+                   src=$(grep -lisE 'ssh_pwauth"?[[:space:]]*:[[:space:]]*"?(true|1|yes)' \
+                       /var/lib/cloud/instance/vendor-cloud-config.txt \
+                       /var/lib/cloud/instance/cloud-config.txt 2>/dev/null | tr '\n' ' ' || true)
+                   if [ -n "$src" ]; then
+                       info "ssh_pwauth cloud-init: $pw dari data provider (${src% }), tidak bisa ditimpa file di /etc/cloud. Kalau cloud-init menganggap instance baru, 50-cloud-init.conf bisa ditulis 'yes' lagi: sshd tetap 'no' karena $SSHD_CONF dibaca lebih dulu, dan cek-keamanan.sh menandainya AWAS"
+                   else
+                       awas "Nilai gabungan ssh_pwauth cloud-init: $pw (file lain di /etc/cloud/cloud.cfg.d menimpa $CLOUD_PW)"
+                   fi;;
         esac
     fi
 fi

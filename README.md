@@ -55,8 +55,10 @@ UDP 41641 tidak dibuka. `nmap` dari tailnet: hanya port SSH dan peerapi
 (bukan *filtered*): UFW tidak menyaring lalu lintas tailnet, pembatasnya policy
 tailnet (lihat [bagian 7](#7-mode-tailscale)). Tailscale Services dengan aplikasi
 di `127.0.0.1` juga teruji tanpa aturan UFW tambahan (lihat
-[Akses aplikasi](#akses-aplikasi-opsional-di-luar-hardening)). Belum diuji:
-mode tailscale di Debian 13 dan Ubuntu 26.04, dan port custom. Mode publik
+[Akses aplikasi](#akses-aplikasi-opsional-di-luar-hardening)). Mode tailscale
+juga teruji dari awal di Vultr Debian 13 (Tailscale 1.106, 0 AWAS; catatan
+image Vultr di [bagian 3](#3-alur-script)). Belum diuji: mode
+tailscale di Ubuntu 26.04, dan port custom. Mode publik
 tidak berubah (dry-run dan audit identik dengan versi sebelumnya, kecuali
 pertanyaan mode dan file `/etc/security-vps/mode`).
 
@@ -205,6 +207,15 @@ Pengaman lain:
   (tidak terlihat di `sshd -T`). Script mengubahnya jadi `no` dan memasang
   `ssh_pwauth: false` untuk cloud-init, supaya tidak ditulis ulang saat
   cloud-init menganggap VPS sebagai instance baru.
+- **Image Vultr (Debian 13):** vendor-data provider berisi `ssh_pwauth: true`
+  yang mengalahkan file di `/etc/cloud` (script menampilkannya sebagai info);
+  kalau cloud-init menganggap instance baru, `50-cloud-init.conf` bisa ditulis
+  `yes` lagi, tapi sshd tetap `no` karena `00-hardening.conf` dibaca lebih
+  dulu, dan `cek-keamanan.sh` menandainya. Image juga memasang
+  `pam_pwquality` dengan `enforce_for_root` (password berbasis kata kamus
+  ditolak), dan user bawaan `linuxuser` (password terkunci, grup `sudo`, tidak
+  ada di `AllowUsers` jadi tidak bisa login SSH); hapus kalau tidak dipakai:
+  `sudo deluser --remove-home linuxuser`.
 - **Whitelist IP (opsional):** IP yang sedang kamu pakai bisa dibebaskan dari
   rate-limit UFW dan ban fail2ban, berguna untuk SFTP dari file manager
   (Dolphin dsb.) yang membuka banyak koneksi sekaligus. IP VPN biasanya dipakai
@@ -294,6 +305,7 @@ sudo bash setup.sh        # opsional; jawab port yang SAMA, langkah yang beres d
 | Terkunci, SSH tidak bisa | Console sebagai root: `ufw allow 22/tcp`, `sed -i 's/^Port .*/Port 22/' /etc/ssh/sshd_config.d/00-hardening.conf`, lalu Ubuntu `systemctl daemon-reload && systemctl restart ssh.socket` / Debian `systemctl restart ssh`. **Jangan** hapus `00-hardening.conf` (default provider bisa berarti root + password aktif lagi) |
 | IP sendiri ke-ban | `sudo fail2ban-client unban IP-KAMU`; alasannya: `sudo grep IP-KAMU /var/log/fail2ban.log` |
 | `sshd -t` error | Jangan restart apa pun; perbaiki file yang disebut di pesan error |
+| `BAD PASSWORD: ... dictionary check` saat isi password | Image memasang `pam_pwquality` (mis. Vultr). Pakai passphrase beberapa kata acak atau password dari password manager; script mengulang sampai berhasil |
 | Lupa password sudo user | Console provider sebagai root: `passwd USER` |
 | User baru (mis. `deploy`) ditolak SSH padahal key benar | `AllowUsers`: tambahkan namanya di baris `AllowUsers` di `/etc/ssh/sshd_config.d/00-hardening.conf`, lalu `sudo sshd -t && sudo systemctl reload ssh`. Log: `User deploy ... not listed in AllowUsers`. Run ulang `setup.sh` mempertahankan user tambahan ini |
 | `AWAS` sudo tanpa password (`NOPASSWD`) | Biasanya user bawaan cloud di `/etc/sudoers.d/90-cloud-init-users`. Hapus barisnya: `sudo visudo -f FILE`; user yang tidak dipakai: `sudo deluser --remove-home NAMA` (setelah login user-mu + sudo terbukti) |
