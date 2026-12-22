@@ -663,10 +663,22 @@ else
     [[ $SWAP =~ ^(0|[1-9][0-9]*[MG])$ ]] || gagal "Ukuran swap tidak valid: $SWAP"
 fi
 
+# Whitelist yang dipasang run sebelumnya, dari aturan UFW (dikenali dari
+# komentarnya) dan dari file fail2ban. Aturan lain milik pemilik tidak disentuh.
+F2B_WL=/etc/fail2ban/jail.d/zz-whitelist.local
+wl_ufw() {
+    ufw status 2>/dev/null \
+        | sed -nE "s/^$PORT\/tcp +ALLOW( IN)? +([0-9a-fA-F.:]+) +# Whitelist IP pemilik.*/\2/p" | sort -u || true
+}
+wl_f2b() {
+    sed -nE 's/^ignoreip = 127\.0\.0\.1\/8 ::1 ([0-9a-fA-F.: ]+)$/\1/p' "$F2B_WL" 2>/dev/null \
+        | tr ' ' '\n' | awk 'NF' | sort -u || true
+}
+
 # Whitelist opsional: SFTP dari file manager (mis. Dolphin) membuka banyak
 # koneksi paralel dan kena "limit" UFW (6 koneksi baru / 30 detik).
 # Mode tailscale: tidak ada rate-limit maupun fail2ban, jadi tidak ditanya.
-WL=""
+WL="" WL_BUANG=""
 if [ "$MODE" = publik ]; then
     info "Whitelist IP: IP ini lolos dari rate-limit UFW dan tidak pernah di-ban fail2ban."
     info "  Hati-hati: IP VPN biasanya dipakai bersama banyak orang; mereka ikut lolos"
@@ -679,6 +691,17 @@ if [ -n "$WL" ]; then
         for o in "${BASH_REMATCH[@]:1}"; do [ "$o" -le 255 ] || gagal "IP tidak valid: $WL"; done
     elif ! [[ $WL =~ ^[0-9a-fA-F:]+$ && $WL == *:* ]]; then
         gagal "IP tidak valid: $WL (satu alamat IPv4/IPv6, atau - untuk tidak ada)"
+    fi
+fi
+# WL_SEMUA: IP yang akhirnya di-whitelist (yang dipilih + yang lama kalau
+# dipertahankan). WL_BUANG: yang lama dan dicabut di langkah 5 dan 9.
+WL_SEMUA=$WL
+if [ "$MODE" = publik ]; then
+    wl_lama=$( { wl_ufw; wl_f2b; } | sort -u | grep -vxF -- "${WL:--}" | paste -sd' ' || true)
+    if [ -n "$wl_lama" ]; then
+        info "Whitelist dari run sebelumnya: $wl_lama"
+        if yakin "Cabut whitelist lama itu?" y; then WL_BUANG=$wl_lama
+        else WL_SEMUA="${WL:+$WL }$wl_lama"; fi
     fi
 fi
 
@@ -752,7 +775,7 @@ else
 fi
 baris_kv "Swap" "$SWAP_KET"
 baris_kv "IP VPS" "$IP"
-[ "$MODE" = tailscale ] || baris_kv "Whitelist" "${WL:-tidak ada}"
+[ "$MODE" = tailscale ] || baris_kv "Whitelist" "${WL_SEMUA:-tidak ada}${WL_BUANG:+ (dicabut: $WL_BUANG)}"
 baris_kv "Zona waktu" "${ZONA:-tidak diubah}"
 echo
 subjudul "Sebelum lanjut, pastikan:"
@@ -1178,6 +1201,12 @@ if dengar 22; then
 fi
 run "Buka $PORT/tcp (rate-limit)" ufw limit "$PORT/tcp" comment 'SSH'
 fi  # mode
+if [ -n "$WL_BUANG" ]; then
+    for ip in $(wl_ufw); do
+        [[ " $WL_BUANG " == *" $ip "* ]] || continue
+        run "Cabut whitelist lama $ip di port $PORT" ufw delete allow proto tcp from "$ip" to any port "$PORT"
+    done
+fi
 if [ -n "$WL" ]; then
     # prepend: di atas aturan limit (v4 atau v6), jadi koneksi dari IP ini tidak dihitung.
     run "Whitelist $WL di port $PORT (tanpa rate-limit)" \
@@ -1461,21 +1490,23 @@ banaction_allports = nftables[type=allports]
 backend = systemd
 EOF
 fi
-if [ -n "$WL" ]; then
+if [ -n "$WL_SEMUA" ]; then
     # Dibaca terakhir ("zz-") sehingga menimpa ignoreip per jail di sshd-lambat.local.
-    tulis "Whitelist $WL di fail2ban (ketiga jail)" /etc/fail2ban/jail.d/zz-whitelist.local 644 <<EOF
-# Dari security-vps: $WL tidak pernah di-ban (dipilih pemilik saat setup).
+    tulis "Whitelist $WL_SEMUA di fail2ban (ketiga jail)" "$F2B_WL" 644 <<EOF
+# Dari security-vps: $WL_SEMUA tidak pernah di-ban (dipilih pemilik saat setup).
 # Cabut: hapus file ini lalu systemctl reload fail2ban, dan
-#        ufw delete allow proto tcp from $WL to any port $PORT
+#        ufw delete allow proto tcp from ${WL_SEMUA// / atau } to any port $PORT
 [sshd]
-ignoreip = 127.0.0.1/8 ::1 $WL
+ignoreip = 127.0.0.1/8 ::1 $WL_SEMUA
 
 [sshd-lambat]
-ignoreip = 127.0.0.1/8 ::1 $WL
+ignoreip = 127.0.0.1/8 ::1 $WL_SEMUA
 
 [recidive]
-ignoreip = 127.0.0.1/8 ::1 $WL
+ignoreip = 127.0.0.1/8 ::1 $WL_SEMUA
 EOF
+elif [ -f "$F2B_WL" ] && grep '^# Dari security-vps' "$F2B_WL" >/dev/null; then
+    run "Cabut whitelist lama di fail2ban" rm -f "$F2B_WL"
 fi
 CMD_LABEL="apt-get install fail2ban python3-systemd nftables" run "Install fail2ban, python3-systemd, nftables" "${APT[@]}" install fail2ban python3-systemd nftables
 run "Validasi konfigurasi fail2ban" fail2ban-client -t

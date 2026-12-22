@@ -222,7 +222,8 @@ Pengaman lain:
   rate-limit UFW dan ban fail2ban, berguna untuk SFTP dari file manager
   (Dolphin dsb.) yang membuka banyak koneksi sekaligus. IP VPN biasanya dipakai
   bersama banyak orang; mereka ikut lolos (login tetap wajib key). Ketik `-`
-  kalau tidak mau.
+  kalau tidak mau. Saat run ulang, whitelist lama yang berbeda ditampilkan dan
+  script bertanya apakah mau dicabut (dari UFW dan fail2ban).
 
 ## 4. Setelah selesai
 
