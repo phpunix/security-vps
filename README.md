@@ -63,6 +63,15 @@ sampai VPS di-Approve di admin console, lalu script lanjut sendiri. Mode publik
 tidak berubah (dry-run dan audit identik dengan versi sebelumnya, kecuali
 pertanyaan mode dan file `/etc/security-vps/mode`).
 
+Versi terbaru (tampilan baru dengan tanda `(default)`, bukti login tailnet yang
+juga mencocokkan alamat `tailscale0`) teruji dari awal dalam mode tailscale di
+UpCloud Debian 13 (Tailscale 1.106): 0 AWAS, login lewat tailnet tetap bisa
+setelah reboot, dan `ping` dari VPS ke IP Tailscale PC admin gagal (policy tanpa
+grant dari tag VPS). Baru diuji dengan simulasi: rollback saat restart SSH
+gagal, penghapusan whitelist lama saat run ulang, pencabutan aturan UFW sisa,
+penanganan blok `Match`, deteksi Funnel tanpa `--bg` dan `authorized_keys2`,
+serta mode publik di versi ini.
+
 Juga teruji (Hetzner, versi sebelumnya): uji login port baru yang gagal
 (port 22 tetap bisa dipakai, tidak terkunci), menjalankan ulang dari kondisi
 setengah jadi, reboot pasca-setup di ketiga OS, dan ban dari IP asing. Image
