@@ -93,6 +93,17 @@ if [ $ROOT = 1 ]; then
     # berkutip, komentar di ujung baris.
     re='^[[:space:]]*(PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication|PermitRootLogin|PermitEmptyPasswords)([[:space:]]*=[[:space:]]*|[[:space:]]+)"?yes"?([[:space:]]+#.*)?[[:space:]]*$'
     pw_ya=$($S sh -c 'grep -HniE "$1" /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null' _ "$re")
+    # Di dalam blok Match, PermitRootLogin selain "no" (mis. prohibit-password)
+    # menimpa pengaturan global walau bukan "yes". Di luar Match nilai itu kalah
+    # oleh 00-hardening.conf, jadi tidak ditandai.
+    root_match=$($S awk 'FNR == 1 {m = 0} tolower($0) ~ /^[ \t]*match[ \t=]/ {m = 1}
+        m && tolower($0) ~ /^[ \t]*permitrootlogin[ \t=]+"?(prohibit-password|without-password|forced-commands-only)/ {print FILENAME ":" FNR ":" $0}' \
+        /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null)
+    if [ -n "$root_match" ]; then
+        awas "Blok Match mengizinkan login root dengan key (menimpa 'PermitRootLogin no'):"
+        sed 's/^/          /' <<<"$root_match"
+        info "Perbaiki: ubah jadi 'no' (jalankan ulang setup), lalu: sudo sshd -t && sudo systemctl reload ssh"
+    fi
     if [ -z "$pw_ya" ]; then ok "Tidak ada login password/root 'yes' tersisa di file konfigurasi SSH"
     else
         awas "Login password/root masih 'yes' di file (aktif kalau 00-hardening.conf hilang, atau di blok Match):"
@@ -151,9 +162,18 @@ cek_izin() {
     esac
 }
 
+# cek_ak2 HOME NAMA: sshd secara default juga membaca ~/.ssh/authorized_keys2.
+# Setup tidak pernah menulis file itu, jadi key di sana patut dicurigai.
+cek_ak2() {
+    $S test -s "$1/.ssh/authorized_keys2" || return 0
+    awas "$1/.ssh/authorized_keys2 berisi key ($2): ikut dibaca sshd, bukan dari setup. Periksa, lalu hapus kalau tidak kamu kenali"
+    $S ssh-keygen -lf "$1/.ssh/authorized_keys2" 2>/dev/null | sed "s|^|        $2 (authorized_keys2): |"
+}
+
 judul "Kunci SSH (authorized_keys)"
 for h in /home/*; do
     u=$(basename "$h"); f="$h/.ssh/authorized_keys"
+    cek_ak2 "$h" "$u"
     $S test -e "$f" || continue
     $S ssh-keygen -lf "$f" 2>/dev/null | sed "s|^|        $u: |"
     # Nama persis atau USER@host. Pola wildcard (ops*) tidak dinilai.
@@ -169,6 +189,7 @@ if [ $ROOT = 1 ]; then
     if $S test -s /root/.ssh/authorized_keys; then
         awas "root masih punya authorized_keys (login root memang mati, tapi sebaiknya dinonaktifkan)"
     else ok "root tidak punya authorized_keys"; fi
+    cek_ak2 /root root
 fi
 
 judul "Firewall (UFW) [root]"
@@ -430,8 +451,10 @@ else
     mau_tag=$(tr ',' '\n' <<<"$TAGS" | awk 'NF' | sort -u | paste -sd,)
     if [ -n "$mau_tag" ] && [ "$TSC_TAGS" = "$mau_tag" ]; then ok "Tag node: $TSC_TAGS"
     else awas "Tag node: ${TSC_TAGS:-tanpa tag} (harusnya ${mau_tag:-?}; isolasi lewat policy tailnet bergantung pada tag ini)"; fi
-    [ -z "$TSC_EXP" ] && ok "Key expiry mati (node tidak keluar dari tailnet dengan sendirinya)" \
-        || awas "Key node kedaluwarsa $TSC_EXP: setelah itu SSH tidak bisa dicapai. Nonaktifkan key expiry di admin console Tailscale"
+    # Status tidak terbaca (sudah AWAS di atas) bukan bukti key expiry mati.
+    if [ -z "$TSC_STATE" ]; then info "Key expiry tidak bisa diperiksa (status Tailscale tidak terbaca)"
+    elif [ -z "$TSC_EXP" ]; then ok "Key expiry mati (node tidak keluar dari tailnet dengan sendirinya)"
+    else awas "Key node kedaluwarsa $TSC_EXP: setelah itu SSH tidak bisa dicapai. Nonaktifkan key expiry di admin console Tailscale"; fi
     case $TSC_SSH in
         false) ok "Tailscale SSH mati (SSH lewat sshd dengan hardening)";;
         true)  awas "Tailscale SSH aktif: melewati sshd (AllowUsers, key-only, log). Matikan: sudo tailscale set --ssh=false";;
@@ -465,9 +488,12 @@ else
     fi
     # Funnel membuka aplikasi ke INTERNET publik lewat relay Tailscale, tanpa
     # melewati UFW: bertentangan dengan "nol port masuk publik" mode ini.
-    funnel=$(sed -nE 's/^AllowFunnel\.(.+) = True$/\1/p' <<<"$serve_baris" | paste -sd' ')
+    # Tanpa --bg konfigurasinya ada di bawah "Foreground.ID-SESI." (ServeConfig).
+    funnel=$(sed -nE 's/^(Foreground\.[^.]+\.)?AllowFunnel\.(.+) = True$/\2/p' <<<"$serve_baris" | sort -u | paste -sd' ')
     if [ -n "$funnel" ]; then
         awas "Tailscale Funnel aktif: $funnel terbuka ke INTERNET publik (lewat relay Tailscale, melewati UFW). Lihat: sudo tailscale funnel status; matikan: sudo tailscale funnel --https=PORT off"
+    elif ! $S timeout 20 tailscale serve status --json >/dev/null 2>&1; then
+        awas "Status Tailscale Funnel tidak bisa dibaca; cek: sudo tailscale funnel status"
     else
         ok "Tailscale Funnel tidak aktif (tidak ada aplikasi yang dibuka ke internet lewat Tailscale)"
     fi

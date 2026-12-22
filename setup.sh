@@ -1144,6 +1144,7 @@ if [ $DRY = 0 ]; then
         info "Nonaktifkan di admin console Tailscale: Machines > (VPS ini) > menu ... > Disable key expiry."
         ketik_ya "Key expiry sudah dinonaktifkan?" || gagal "Key expiry belum dinonaktifkan; port publik belum diubah."
         ts_baca
+        [ "$TS_STATE" = Running ] || gagal "Status Tailscale tidak terbaca saat memeriksa key expiry (status: ${TS_STATE:-kosong}); cek: tailscale status"
     done
     ok "Tailscale: Running, tag $TAGS, key expiry mati, Tailscale SSH mati, DNS tailnet mati"
     [ -n "$TS_NAMA" ] || TS_NAMA=$TS_IP
@@ -1263,6 +1264,8 @@ fi
 PW_KUNCI='^([[:space:]]*(PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication|PermitRootLogin|PermitEmptyPasswords)([[:space:]]*=[[:space:]]*|[[:space:]]+))'
 PW_SISA='(([[:space:]]+#.*)?[[:space:]]*)$'
 PW_YA="${PW_KUNCI}\"?yes\"?${PW_SISA}"
+ROOT_KEY="^([[:space:]]*PermitRootLogin([[:space:]]*=[[:space:]]*|[[:space:]]+))\"?(prohibit-password|without-password|forced-commands-only)\"?${PW_SISA}"
+MATCH_BLOK='/^[[:space:]]*Match[[:space:]=]/I,$'
 PW_UBAH=0
 for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
     [ -f "$f" ] && [ "$f" != "$SSHD_CONF" ] || continue
@@ -1270,6 +1273,14 @@ for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
         grep -niE "$PW_YA" "$f" | while IFS= read -r l; do info "$f:$l"; done
         CMD_LABEL="sed -i 's/yes/no/' $f" run "Ubah 'yes' jadi 'no' (login password/root) di $f" \
             sed -i -E "s/$PW_YA/\1no\4/I" "$f"
+        PW_UBAH=1
+    fi
+    # Di dalam blok Match, "PermitRootLogin prohibit-password" dkk. menimpa "no"
+    # global walau bukan "yes". Di luar Match nilai itu kalah oleh $SSHD_CONF.
+    if sed -nE "$MATCH_BLOK p" "$f" | grep -iE "$ROOT_KEY" >/dev/null; then
+        info "$f: blok Match mengizinkan login root dengan key"
+        CMD_LABEL="sed -i 's/PermitRootLogin .../PermitRootLogin no/' $f (blok Match)" run "Matikan login root di blok Match di $f" \
+            sed -i -E "$MATCH_BLOK s/$ROOT_KEY/\1no\4/I" "$f"
         PW_UBAH=1
     fi
 done

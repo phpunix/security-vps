@@ -205,7 +205,8 @@ Pengaman lain:
   `50-cloud-init.conf`, atau `PermitRootLogin yes` yang ditambahkan provider
   di `sshd_config`, sebenarnya sudah kalah oleh `00-hardening.conf`, tapi
   aktif lagi kalau file itu hilang, dan di dalam blok `Match` tetap berlaku
-  (tidak terlihat di `sshd -T`). Script mengubahnya jadi `no` dan memasang
+  (tidak terlihat di `sshd -T`). Script mengubahnya jadi `no` (di blok
+  `Match` juga `PermitRootLogin prohibit-password` dkk.) dan memasang
   `ssh_pwauth: false` untuk cloud-init, supaya tidak ditulis ulang saat
   cloud-init menganggap VPS sebagai instance baru.
 - **Image Vultr (Debian 13):** vendor-data provider berisi `ssh_pwauth: true`
@@ -282,6 +283,7 @@ yang kamu kenali.
 `cek-keamanan.sh` memeriksa (mode publik; mode tailscale lihat
 [bagian 7](#7-mode-tailscale)): root/password login mati (juga tidak ada `yes`
 tersisa di file SSH lain), `AllowUsers` (atau `AllowGroups`), keepalive, izin key,
+key di `authorized_keys2` (juga dibaca sshd; setup tidak pernah mengisinya),
 sudo tanpa password hanya untuk root, aturan UFW (hanya port SSH), port 22
 tertutup, port yang terbuka ke luar, jail fail2ban aktif dengan port yang benar
 dan **deteksinya terbukti**, riwayat ban bertingkat, update, serta kernel dan
