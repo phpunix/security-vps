@@ -170,6 +170,8 @@ tunggu() {
     return 1
 }
 # tulis "keterangan" FILE MODE  (isi dari stdin)
+# Ditulis ke file sementara di folder yang sama lalu di-rename: kalau gagal di
+# tengah (mis. disk penuh), file lama tetap utuh, bukan kosong/terpotong.
 tulis() {
     local isi; isi=$(cat)
     # Di luar dry-run baris log "$ tulis FILE" dicatat oleh run (CMD_LABEL).
@@ -178,13 +180,22 @@ tulis() {
         printf '  %s[-] DRY-RUN %s%s %s(%s)%s\n' "$RED" "$N_" "$1" "$RED" "$2" "$N_"
         sed "s/^/      ${RED}│ /; s/\$/${N_}/" <<<"$isi"; return 0
     fi
-    CMD_LABEL="tulis $2" run "$1" bash -c 'printf "%s\n" "$1" >"$2" && chmod "$3" "$2"' _ "$isi" "$2" "$3"
+    CMD_LABEL="tulis $2" run "$1" bash -c \
+        't=$(mktemp "$2.XXXXXX") || exit 1
+         printf "%s\n" "$1" >"$t" && chmod "$3" "$t" && mv -f "$t" "$2" && exit 0
+         rm -f "$t"; exit 1' _ "$isi" "$2" "$3"
+}
+# baca VAR "prompt": semua pertanyaan lewat sini. Input terputus (EOF) berarti
+# berhenti: tanpa ini pertanyaan yang diulang akan berputar tanpa henti.
+baca() {
+    read -r -p "$2" "$1" || [ -n "${!1}" ] \
+        || gagal "Input terputus (EOF) saat menunggu jawaban. Jalankan ulang script dari terminal."
 }
 # tanya_wajib VAR "pertanyaan"  -> tanpa default: jawaban kosong ditanya ulang
 tanya_wajib(){
     local j
     while :; do
-        read -r -p "$TANYA$2: " j; catat "    $2 -> $j"
+        baca j "$TANYA$2: "; catat "    $2 -> $j"
         [ -n "$j" ] && break
         awas "Wajib diketik (tidak ada default)."
     done
@@ -192,13 +203,13 @@ tanya_wajib(){
 }
 # tanya VAR "pertanyaan" default  (Enter = default; di log ditandai "(default)")
 tanya()  {
-    local j d=""; read -r -p "$TANYA$2 [$3]: " j; printf -v "$1" '%s' "${j:-$3}"
+    local j d=""; baca j "$TANYA$2 [$3]: "; printf -v "$1" '%s' "${j:-$3}"
     [ -n "$j" ] || d=" (default)"; catat "    $2 -> ${!1}$d"
 }
 # yakin "pertanyaan" y|n  -> sukses kalau jawabannya ya
 yakin()  {
     local j p=y/N; [ "$2" = y ] && p=Y/n
-    read -r -p "$TANYA$1 [$p]: " j; catat "    $1 -> ${j:-$2}"; [[ ${j:-$2} =~ ^[yY] ]]
+    baca j "$TANYA$1 [$p]: "; catat "    $1 -> ${j:-$2}"; [[ ${j:-$2} =~ ^[yY] ]]
 }
 # Untuk titik rawan terkunci: harus mengetik "ya" atau "tidak" (huruf besar/kecil
 # bebas). Enter kosong atau jawaban lain ("yes", salah ketik) ditanya ulang,
@@ -206,7 +217,7 @@ yakin()  {
 ketik_ya(){
     local j
     while :; do
-        read -r -p "$TANYA$1 Ketik YA atau TIDAK: " j; catat "    $1 -> $j"
+        baca j "$TANYA$1 Ketik YA atau TIDAK: "; catat "    $1 -> $j"
         case "${j,,}" in
             ya) return 0;;
             tidak) return 1;;
@@ -265,7 +276,7 @@ deteksi_sesi() {
     # IP Tailscale VPS, bukan IP publiknya. Untuk instruksi yang menyebut IP
     # publik, pakai alamat sumber rute default (dibaca lokal, tanpa layanan luar).
     if [ -n "${sip:-}" ] && ip_tailnet "$sip"; then
-        IP=$(ip -o route get 1.1.1.1 2>/dev/null | sed -nE 's/.* src ([0-9.]+).*/\1/p')
+        IP=$(ip -o route get 1.1.1.1 2>/dev/null | sed -nE 's/.* src ([0-9.]+).*/\1/p' || true)   # gagal kalau tanpa rute IPv4
         IP=${IP:-IP-VPS}
     fi
 }
@@ -376,7 +387,7 @@ pilih_kunci() {
         done <<<"$daftar"
     } >&2
     while :; do
-        read -r -p "${TANYA}Nomor key yang disalin (mis. 1 atau 1 3; 'semua'): " j; catat "    pilih key -> $j"
+        baca j "${TANYA}Nomor key yang disalin (mis. 1 atau 1 3; 'semua'): "; catat "    pilih key -> $j"
         if [ "${j,,}" = semua ]; then pilih=$(seq "$n"); break; fi
         pilih=$(tr -s ' ,' '\n' <<<"$j" | grep -E '^[0-9]+$' | sort -un || true)
         if [ -n "$pilih" ] && [ "$(tr ' ,' '\n\n' <<<"$j" | grep -c .)" = "$(grep -c . <<<"$pilih")" ] \
@@ -439,13 +450,14 @@ trap berhenti EXIT
 
 # Ubuntu 22.10+ memakai socket activation: port diatur ssh.socket, dan
 # daemon-reload membuat generator membaca Port baru. Debian memakai ssh.service.
+# "|| return 1": dipanggil di dalam "if", tempat set -e tidak berlaku.
 terapkan_ssh() {
     if systemctl is-enabled -q ssh.socket 2>/dev/null || systemctl is-active -q ssh.socket 2>/dev/null; then
-        run "Muat ulang unit systemd (generator membaca Port dari konfigurasi)" systemctl daemon-reload
-        run "Restart ssh.socket (terapkan port sesuai konfigurasi)" systemctl restart ssh.socket
+        run "Muat ulang unit systemd (generator membaca Port dari konfigurasi)" systemctl daemon-reload || return 1
+        run "Restart ssh.socket (terapkan port sesuai konfigurasi)" systemctl restart ssh.socket || return 1
         run -o "Restart ssh.service" systemctl restart ssh.service
     else
-        run "Restart layanan SSH" systemctl restart ssh
+        run "Restart layanan SSH" systemctl restart ssh || return 1
     fi
 }
 
@@ -810,6 +822,21 @@ kembalikan_ssh() {
     if [ $SSH_ADA = 1 ]; then tulis "Kembalikan konfigurasi SSH sebelumnya" "$SSHD_CONF" 644 <<<"$SSH_LAMA"
     else run "Hapus konfigurasi SSH baru" rm -f "$SSHD_CONF"; fi
 }
+# pulihkan_ssh: kembalikan isi sebelumnya, terapkan, dan pastikan port lamanya
+# listen lagi. Kalau ini pun gagal, sesi yang terbuka adalah satu-satunya jalan.
+pulihkan_ssh() {
+    local p port_lama
+    port_lama=$(sed -nE 's/^Port[[:space:]]+([0-9]+).*/\1/p' <<<"$SSH_LAMA")
+    if kembalikan_ssh && terapkan_ssh; then
+        for p in ${port_lama:-22}; do
+            tunggu "Tunggu sshd listen lagi di port $p" 10 dengar "$p" || { p=""; break; }
+        done
+        [ -z "$p" ] || return 0
+    fi
+    awas "SSH belum pulih: login baru mungkin tidak bisa. JANGAN tutup $SESI_INI."
+    awas "Cek: systemctl status ssh ssh.socket; journalctl -u ssh -u ssh.socket -n 30"
+    return 1
+}
 # pasang_ssh "keterangan" ISI PORT...: tulis $SSHD_CONF kalau berbeda, sshd -t,
 # terapkan, lalu tunggu SEMUA port listen. Gagal di mana pun -> isi sebelumnya
 # dikembalikan dan script berhenti.
@@ -826,20 +853,24 @@ pasang_ssh() {
            && [ "$SSH_LAMA" != "$KONF_AWAL" ]; then
             run "Cadangkan konfigurasi SSH lama" cp -p "$SSHD_CONF" "/root/00-hardening.conf.bak-$(date +%Y%m%d%H%M%S)"
         fi
-        tulis "$desc" "$SSHD_CONF" 644 <<<"$isi"
+        tulis "$desc" "$SSHD_CONF" 644 <<<"$isi" \
+            || gagal "$SSHD_CONF tidak bisa ditulis (disk penuh?); konfigurasi SSH lama tidak berubah."
     fi
     if ! run "Validasi konfigurasi SSH (sshd -t)" sshd -t; then
         kembalikan_ssh
         gagal "sshd -t error; konfigurasi dikembalikan, SSH tidak di-restart. Lihat keterangan di atas."
     fi
     for p; do dengar "$p" || perlu=1; done
-    [ $perlu = 0 ] || terapkan_ssh
+    if [ $perlu = 1 ] && ! terapkan_ssh; then
+        awas "SSH gagal di-restart. Mengembalikan konfigurasi SSH..."
+        pulihkan_ssh || gagal "SSH gagal di-restart dan pemulihannya juga gagal. Lihat keterangan di atas."
+        gagal "SSH gagal di-restart; konfigurasi sebelumnya dikembalikan dan sudah aktif lagi. Cek: journalctl -u ssh -u ssh.socket -n 30"
+    fi
     [ $DRY = 0 ] || return 0
     for p; do
         if ! tunggu "Tunggu sshd listen di port $p" 10 dengar "$p"; then
             awas "Port $p tidak listen. Mengembalikan konfigurasi SSH..."
-            kembalikan_ssh
-            terapkan_ssh
+            pulihkan_ssh || gagal "Port $p tidak listen dan pemulihannya juga gagal. Lihat keterangan di atas."
             gagal "Port $p tidak listen; konfigurasi SSH dikembalikan. Cek: journalctl -u ssh -n 30"
         fi
     done
@@ -954,7 +985,10 @@ fi
 langkah "2. User $USERNAME"
 info "Password root dipakai untuk web console darurat (login SSH root nanti mati)."
 if yakin "Ganti password root sekarang?" y; then
-    until run -t "Ganti password root" passwd; do awas "Coba lagi"; done
+    until run -t "Ganti password root" passwd; do
+        [ -t 0 ] || gagal "Password hanya bisa diisi dari terminal. Jalankan ulang script dari terminal."
+        awas "Coba lagi"
+    done
 fi
 if id "$USERNAME" &>/dev/null; then
     ok "User $USERNAME sudah ada"
@@ -969,7 +1003,10 @@ if [ "$(passwd -S "$USERNAME" 2>/dev/null | awk '{print $2}' || true)" != P ]; t
     if grep -qsE '^[^#]*pam_(pwquality|cracklib)\.so' /etc/pam.d/common-password; then
         info "Image ini memeriksa kekuatan password (pam_pwquality/cracklib): password berbasis kata kamus ditolak; pakai passphrase beberapa kata acak atau dari password manager"
     fi
-    until run -t "Password $USERNAME" passwd "$USERNAME"; do awas "Coba lagi"; done
+    until run -t "Password $USERNAME" passwd "$USERNAME"; do
+        [ -t 0 ] || gagal "Password hanya bisa diisi dari terminal. Jalankan ulang script dari terminal."
+        awas "Coba lagi"
+    done
 fi
 run "Masukkan $USERNAME ke grup sudo" usermod -aG sudo "$USERNAME"
 
@@ -988,7 +1025,7 @@ if [ -s "$RK" ]; then
     fi
     # Lebih dari satu key: bisa ada key milik provider (fitur panel/support).
     # Disalin ke user sudo berarti pemiliknya ikut bisa masuk; pemilik memilih.
-    KUNCI_ROOT=$(pilih_kunci "$KUNCI_ROOT")
+    KUNCI_ROOT=$(pilih_kunci "$KUNCI_ROOT") || gagal "Pemilihan key tidak selesai (input terputus). Jalankan ulang script dari terminal."
 fi
 if [ -s "$RK" ] && [ ! -s "$AK" ]; then
     tulis "Salin key root ke $USERNAME (tanpa opsi)" "$AK" 600 <<<"$KUNCI_ROOT"
