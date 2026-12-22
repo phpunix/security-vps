@@ -389,9 +389,9 @@ web hanya ke tailnet tanpa membuka port tambahan (teruji, lihat akhir bagian):
 2. **Definisikan Service dulu di admin console** (Services, Advertise, Define a
    Service): nama `NAMA`, endpoint `tcp:443`. Tanpa langkah ini perintah di
    bawah tetap "berhasil" di host, tetapi host tidak muncul di console.
-3. Policy:
-   - Auto approve (supaya host tidak perlu di-Approve manual; tanpa ini tombol
-     Approve bisa saja tidak muncul):
+3. Policy (sebelum langkah 4):
+   - Auto approve (opsional; tanpa ini host tampil "Needs approval" di tab
+     Hosts halaman Service dan perlu diklik **Approve**):
 
      ```json
      "autoApprovers": { "services": { "svc:NAMA": ["tag:server"] } }
@@ -411,25 +411,34 @@ web hanya ke tailnet tanpa membuka port tambahan (teruji, lihat akhir bagian):
    sudo tailscale serve --service=svc:NAMA --https=443 127.0.0.1:PORT
    ```
 
-   Kalau host belum muncul di halaman Service setelah 1 menit, restart
+   Pesan "approval from an admin is required" tetap muncul walau ada auto
+   approver; abaikan. Dalam 1-2 menit host tampil di tab Hosts halaman
+   Service: online (dengan auto approver) atau "Needs approval" (klik
+   **Approve**). Kalau host tidak muncul sama sekali (biasanya karena `serve`
+   dijalankan sebelum Service didefinisikan), restart
    `tailscaled` di VPS (`sudo systemctl restart tailscaled`; sesi SSH lewat
    tailnet putus beberapa detik, login lagi). Jangan `tailscale down`: SSH
    hanya lewat tailnet.
-5. Dari PC: `curl https://NAMA.NAMA-TAILNET.ts.net/`. Kalau menggantung, restart
-   `tailscaled` di PC juga (klien Linux di bawah 1.94 perlu `sudo tailscale set
-   --accept-routes`).
+5. Dari PC: `curl https://NAMA.NAMA-TAILNET.ts.net/`. Timeout di menit-menit
+   pertama itu wajar: tunggu beberapa menit (teruji: kurang dari 5 menit tanpa
+   restart). Restart `tailscaled` di PC hanya kalau tetap gagal (klien Linux di
+   bawah 1.94 perlu `sudo tailscale set --accept-routes`).
 
 UFW tidak perlu diubah: Service punya IP tailnet sendiri, dan lalu lintas
 tailnet tidak disaring UFW (lihat hasil `nmap` di atas). Jangan menambah aturan
 `tailscale0` selain port SSH; `cek-keamanan.sh` menandainya AWAS.
 
-Teruji (UpCloud Ubuntu 24.04, Tailscale 1.106, `http.server` di
-`127.0.0.1:8080`): `curl` lewat nama Service berhasil tanpa aturan UFW
+Teruji (UpCloud Ubuntu 24.04 dan Vultr Debian 13, Tailscale 1.106,
+`http.server` di `127.0.0.1:8080`): `curl` lewat nama Service berhasil tanpa aturan UFW
 tambahan. `nmap` ke nama Service: 443 *open*, 8080 *filtered*; ke nama mesin:
 443 dan 8080 *closed* (serve hanya melayani IP Service, aplikasi tidak terlihat
 di IP mesin). `cek-keamanan.sh` tetap 0 AWAS dan menampilkan endpoint Service
-sebagai info. Host baru terdaftar setelah `tailscaled` di VPS di-restart, dan
-klien PC juga perlu restart; belum jelas apakah ini selalu terjadi.
+sebagai info. Dengan urutan di atas (Debian 13) host online tanpa restart dan
+PC bisa `curl` sekitar 4 menit setelah `serve`, juga tanpa restart. Tanpa auto
+approver host tampil "Needs approval" dengan tombol Approve; setelah di-Approve
+PC bisa `curl` sekitar 3 menit setelah `serve`, tanpa restart. Di uji
+pertama (Ubuntu 24.04) `serve` dijalankan sebelum Service didefinisikan: host
+baru muncul setelah `tailscaled` di-restart.
 
 Membersihkan Service: `sudo tailscale serve drain svc:NAMA`, lalu `sudo
 tailscale serve clear svc:NAMA`; hapus Service dan auto approver-nya di admin
