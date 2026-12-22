@@ -53,9 +53,10 @@ ke IP publik timeout. `tailscale ping` tersambung langsung (bukan DERP) walau
 UDP 41641 tidak dibuka. `nmap` dari tailnet: hanya port SSH dan peerapi
 `tailscaled` (port acak di IP Tailscale) yang terbuka, port lain *closed*
 (bukan *filtered*): UFW tidak menyaring lalu lintas tailnet, pembatasnya policy
-tailnet (lihat [bagian 7](#7-mode-tailscale)). Belum diuji: mode tailscale di
-Debian 13 dan Ubuntu 26.04, port custom, dan Tailscale Services (lihat
-[Akses aplikasi](#akses-aplikasi-opsional-di-luar-hardening)). Mode publik
+tailnet (lihat [bagian 7](#7-mode-tailscale)). Tailscale Services dengan aplikasi
+di `127.0.0.1` juga teruji tanpa aturan UFW tambahan (lihat
+[Akses aplikasi](#akses-aplikasi-opsional-di-luar-hardening)). Belum diuji:
+mode tailscale di Debian 13 dan Ubuntu 26.04, dan port custom. Mode publik
 tidak berubah (dry-run dan audit identik dengan versi sebelumnya, kecuali
 pertanyaan mode dan file `/etc/security-vps/mode`).
 
@@ -368,43 +369,59 @@ info (daftar service dan endpoint-nya), tidak pernah AWAS.
 
 ### Akses aplikasi (opsional, di luar hardening)
 
-Script tidak memasang apa pun untuk ini; catatan untuk membuka aplikasi web
-hanya ke tailnet tanpa membuka port tambahan:
+Script tidak memasang apa pun untuk ini. Catatan berikut untuk membuka aplikasi
+web hanya ke tailnet tanpa membuka port tambahan (teruji, lihat akhir bagian):
 
-- Aplikasi listen di `127.0.0.1` saja (tidak terlihat dari internet maupun
-  tailnet secara langsung).
-- Buka lewat Tailscale Services:
+1. Aplikasi listen di `127.0.0.1` saja (tidak terlihat dari internet maupun
+   langsung dari tailnet).
+2. **Definisikan Service dulu di admin console** (Services, Advertise, Define a
+   Service): nama `NAMA`, endpoint `tcp:443`. Tanpa langkah ini perintah di
+   bawah tetap "berhasil" di host, tetapi host tidak muncul di console.
+3. Policy:
+   - Auto approve (supaya host tidak perlu di-Approve manual; tanpa ini tombol
+     Approve bisa saja tidak muncul):
 
-  ```bash
-  sudo tailscale serve --service=svc:NAMA --https=443 127.0.0.1:PORT
-  ```
+     ```json
+     "autoApprovers": { "services": { "svc:NAMA": ["tag:server"] } }
+     ```
 
-- Host wajib ber-tag: sudah, dari langkah 4b.
-- Policy: kalau grant `group:admin` ke `"*"` (contoh di atas) sudah ada, coba
-  dulu tanpa grant tambahan. Kalau Service tidak bisa diakses, tambahkan:
+   - Akses: grant `group:admin` ke `"dst": ["*"]` sudah mencakup Service
+     (teruji). Kalau grant Anda hanya ke `tag:server` (seperti contoh di atas),
+     tambahkan (belum teruji tanpanya):
 
-  ```json
-  { "src": ["group:admin"], "dst": ["svc:NAMA"], "ip": ["443"] }
-  ```
+     ```json
+     { "src": ["group:admin"], "dst": ["svc:NAMA"], "ip": ["443"] }
+     ```
 
-- Opsional, supaya Service tidak perlu di-Approve manual di admin console:
+4. Di VPS (host sudah ber-tag dari langkah 4b):
 
-  ```json
-  "autoApprovers": { "services": { "svc:NAMA": ["tag:server"] } }
-  ```
+   ```bash
+   sudo tailscale serve --service=svc:NAMA --https=443 127.0.0.1:PORT
+   ```
 
-- UFW: kemungkinan tidak perlu diubah, karena lalu lintas tailnet tidak
-  disaring UFW (lihat hasil `nmap` di atas); Tailscale Services sendiri belum
-  teruji. Kalau Service tidak bisa dibuka, cek dulu dengan menambah aturan
-  **sementara**:
+   Kalau host belum muncul di halaman Service setelah 1 menit, restart
+   `tailscaled` di VPS (`sudo systemctl restart tailscaled`; sesi SSH lewat
+   tailnet putus beberapa detik, login lagi). Jangan `tailscale down`: SSH
+   hanya lewat tailnet.
+5. Dari PC: `curl https://NAMA.NAMA-TAILNET.ts.net/`. Kalau menggantung, restart
+   `tailscaled` di PC juga (klien Linux di bawah 1.94 perlu `sudo tailscale set
+   --accept-routes`).
 
-  ```bash
-  sudo ufw allow in on tailscale0 to any port 443
-  ```
+UFW tidak perlu diubah: Service punya IP tailnet sendiri, dan lalu lintas
+tailnet tidak disaring UFW (lihat hasil `nmap` di atas). Jangan menambah aturan
+`tailscale0` selain port SSH; `cek-keamanan.sh` menandainya AWAS.
 
-  Selama aturan itu ada, `cek-keamanan.sh` menandai AWAS "selain port SSH di
-  tailscale0"; hapus lagi setelah diuji (`sudo ufw delete allow in on tailscale0
-  to any port 443`), atau biarkan kalau memang dibutuhkan dan catat hasilnya.
+Teruji (UpCloud Ubuntu 24.04, Tailscale 1.106, `http.server` di
+`127.0.0.1:8080`): `curl` lewat nama Service berhasil tanpa aturan UFW
+tambahan. `nmap` ke nama Service: 443 *open*, 8080 *filtered*; ke nama mesin:
+443 dan 8080 *closed* (serve hanya melayani IP Service, aplikasi tidak terlihat
+di IP mesin). `cek-keamanan.sh` tetap 0 AWAS dan menampilkan endpoint Service
+sebagai info. Host baru terdaftar setelah `tailscaled` di VPS di-restart, dan
+klien PC juga perlu restart; belum jelas apakah ini selalu terjadi.
+
+Membersihkan Service: `sudo tailscale serve drain svc:NAMA`, lalu `sudo
+tailscale serve clear svc:NAMA`; hapus Service dan auto approver-nya di admin
+console kalau tidak dipakai lagi.
 
 **Kalau tailnet bermasalah** (tailscaled mati, akun Tailscale bermasalah), SSH
 tidak bisa dicapai. Lewat web console provider sebagai root:
