@@ -498,14 +498,20 @@ if [ -f "$SSHD_CONF" ] && ! grep -q '^# AWAL (security-vps)' "$SSHD_CONF"; then
     MODE=${MODE_LAMA:-publik}
     info "Mode akses SSH: $MODE (dari setup sebelumnya; mengganti mode tidak didukung)"
 else
-    info "Mode akses SSH (khusus VPS baru, tidak bisa diganti setelah setup):"
-    info "  publik    - port SSH terbuka ke internet: UFW rate-limit + fail2ban"
-    info "  tailscale - SSH hanya lewat tailnet: nol port masuk dari internet, tanpa fail2ban"
+    info "Pilih mode akses SSH (khusus VPS baru, tidak bisa diganti setelah setup):"
+    info "  1) publik    - port SSH terbuka ke internet: UFW rate-limit + fail2ban"
+    info "  2) tailscale - SSH hanya lewat tailnet: nol port masuk dari internet, tanpa fail2ban"
+    DEF_NO=1; [ "$MODE_LAMA" = tailscale ] && DEF_NO=2
     while :; do
-        tanya MODE "Mode (publik/tailscale)" "${MODE_LAMA:-publik}"; MODE=${MODE,,}
-        case $MODE in publik|tailscale) break;; esac
-        awas "Mode '$MODE' tidak dikenal; ketik publik atau tailscale."
+        # Cukup angka; nama mode (publik/tailscale) tetap diterima.
+        tanya PILIH "Mode (1 = publik, 2 = tailscale)" "$DEF_NO"
+        case ${PILIH,,} in
+            1|publik)    MODE=publik; break;;
+            2|tailscale) MODE=tailscale; break;;
+        esac
+        awas "Pilihan '$PILIH' tidak dikenal; ketik 1 (publik) atau 2 (tailscale)."
     done
+    ok "Mode akses SSH: $MODE"
 fi
 [[ $MODE == publik || $MODE == tailscale ]] || gagal "Mode di $MODE_FILE tidak dikenal: $MODE"
 

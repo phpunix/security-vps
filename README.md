@@ -136,7 +136,7 @@ log ditandai `(default)`). Perbedaan mode `tailscale`: lihat
 
 | Pertanyaan | Default |
 |---|---|
-| Mode akses SSH | `publik` (hanya ditanya di VPS baru; run ulang memakai mode yang tercatat) |
+| Mode akses SSH | `1` = publik (ketik `1` atau `2` = tailscale; hanya ditanya di VPS baru; run ulang memakai mode yang tercatat) |
 | Nama user non-root | tidak ada, **wajib diketik** |
 | Port SSH | tidak ada, **wajib diketik** (1024-65535) |
 | Swap | `4G` (`0` = tanpa swap; tidak ditanya kalau swap sudah ada) |
